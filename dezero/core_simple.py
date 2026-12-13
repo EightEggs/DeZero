@@ -258,7 +258,7 @@ class Pow(Function):
         # 处理gx0 (关于x0的梯度)
         gx0 = np.zeros_like(x0_data, dtype=np.float64)
         mask = x0_data != 0  # 避免除以零
-        gx0[mask] = gy[mask] * x1_data[mask] * x0_data[mask] ** (x1_data[mask] - 1)
+        gx0[mask] = gy[mask] * x1_data * x0_data[mask] ** (x1_data - 1)
 
         # 处理x0=0且x1>1的情况
         mask = (x0_data == 0) & (x1_data > 1)
@@ -278,16 +278,16 @@ class Pow(Function):
 
         # 处理gx1 (关于x1的梯度)
         gx1 = np.zeros_like(x1_data, dtype=np.float64)
-        mask = x0_data > 0  # 仅对正x0定义对数
-        gx1[mask] = gy[mask] * np.log(x0_data[mask]) * (x0_data[mask] ** x1_data[mask])
+        mask = x1_data > 0  # 仅对正x0定义对数
+        gx1 = gy[mask] * np.log(x0_data) * (x0_data ** x1_data[mask])
 
         # 处理x0=0且x1>0的情况
         mask = (x0_data == 0) & (x1_data > 0)
-        gx1[mask] = 0
+        gx1 = np.zeros_like(x1_data, dtype=np.float64)
 
         # 处理x0<=0的情况 - 未定义
         mask = x0_data <= 0
-        gx1[~np.isnan(gx1) & mask] = np.nan
+        gx1 = np.nan
 
         return gx0, gx1
 
