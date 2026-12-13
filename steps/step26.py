@@ -5,8 +5,6 @@ if "__file__" in globals():
 
 
 import subprocess
-from tkinter import N
-
 import numpy as np
 from dezero import Variable, Function
 
