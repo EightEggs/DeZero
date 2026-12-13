@@ -277,17 +277,17 @@ class Pow(Function):
         gx0[mask] = np.nan
 
         # 处理gx1 (关于x1的梯度)
-        gx1 = np.zeros_like(x1_data, dtype=np.float64)
-        mask = x1_data > 0  # 仅对正x0定义对数
-        gx1 = gy[mask] * np.log(x0_data) * (x0_data ** x1_data[mask])
+        gx1 = np.full_like(x1_data, np.nan, dtype=np.float64)
+        mask = x0_data > 0
+        gx1[mask] = (
+            gy[mask]
+            * np.log(x0_data[mask])
+            * x0_data[mask] ** x1_data[mask]
+        )
 
-        # 处理x0=0且x1>0的情况
+        # x0=0 且 x1>0 时，对指数的导数极限为 0。
         mask = (x0_data == 0) & (x1_data > 0)
-        gx1 = np.zeros_like(x1_data, dtype=np.float64)
-
-        # 处理x0<=0的情况 - 未定义
-        mask = x0_data <= 0
-        gx1 = np.nan
+        gx1[mask] = 0
 
         return gx0, gx1
 

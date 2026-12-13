@@ -5,7 +5,9 @@ if __package__ is None:
     sys.path.append(path.dirname(path.dirname(path.abspath(__file__))))
 
 import unittest as ut
+import numpy as np
 from steps.step09 import *
+from dezero.core_simple import Pow, Variable as CoreVariable
 
 
 class TestClass(ut.TestCase):
@@ -33,6 +35,17 @@ class TestClass(ut.TestCase):
         y.backward()
         num_grad = self.numerical_diff(lambda x: exp(square(x)), x.data)
         self.assertTrue(np.allclose(x.grad, num_grad))
+
+    def test_pow_backward_at_zero_base(self):
+        x0 = CoreVariable(np.array(0.0))
+        x1 = CoreVariable(np.array(2.0))
+        y = Pow()(x0, x1)
+
+        with np.errstate(divide="raise", invalid="raise"):
+            y.backward()
+
+        self.assertEqual(x0.grad, 0)
+        self.assertEqual(x1.grad, 0)
 
 
 if __name__ == "__main__":
