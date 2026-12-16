@@ -1,4 +1,3 @@
-# Make Variable easier to use
 from contextlib import contextmanager
 import heapq
 import weakref

@@ -1,4 +1,3 @@
-# Make Variable easier to use
 from contextlib import contextmanager, nullcontext
 import heapq
 import weakref
@@ -223,8 +222,8 @@ class Mul(Function):
 
     def backward(self, gy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         x0, x1 = self.inputs
-        gx0 = gy * x1.data
-        gx1 = gy * x0.data
+        gx0 = gy * x1
+        gx1 = gy * x0
         return gx0, gx1
 
 
@@ -240,8 +239,8 @@ class Div(Function):
 
     def backward(self, gy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         x0, x1 = self.inputs
-        gx0 = gy / x1.data
-        gx1 = -gy * x0.data / (x1.data**2)
+        gx0 = gy / x1
+        gx1 = -gy * x0 / (x1**2)
         return gx0, gx1
 
 
@@ -320,6 +319,36 @@ def pow(x0: Variable, x1: Variable):
 def rpow(x0: Variable, x1: Variable):
     x1 = as_variable(x1)
     return Pow()(x1, x0)
+
+
+class Sin(Function):
+    def forward(self, x: np.ndarray) -> np.ndarray:
+        y = np.sin(x)
+        return y
+
+    def backward(self, gy: Variable) -> Variable:
+        (x,) = self.inputs
+        gx = gy * cos(x)
+        return gx
+
+
+class Cos(Function):
+    def forward(self, x: np.ndarray) -> np.ndarray:
+        y = np.cos(x)
+        return y
+
+    def backward(self, gy: Variable) -> Variable:
+        (x,) = self.inputs
+        gx = gy * -sin(x)
+        return gx
+
+
+def sin(x: Variable) -> Variable:
+    return Sin()(x)
+
+
+def cos(x: Variable) -> Variable:
+    return Cos()(x)
 
 
 def setup_variable():
