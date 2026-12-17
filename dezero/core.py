@@ -61,11 +61,13 @@ class Variable:
     def T(self):
         return self.transpose()
 
-    def transpose(self, *axes):
-        return Variable(self.data.transpose(*axes))
-
     def reshape(self, *shape):
-        return Variable(self.data.reshape(*shape))
+        if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
+            shape = shape[0]
+        return _reshape(self, shape)
+
+    def transpose(self, axes=None):
+        return _transpose(self, axes)
 
     def astype(self, dtype):
         return Variable(self.data.astype(dtype))
@@ -111,7 +113,7 @@ class Variable:
                     if x.grad is None:
                         x.grad = gx
                     else:
-                        x.grad = x.grad + gx
+                        x.grad = x.grad + gx # use Variable.__add__
                     if x.creator is not None:
                         add_func(x.creator)
 
@@ -169,6 +171,50 @@ class Function:
     def backward(self, *gys: np.ndarray):
         raise NotImplementedError()
 
+
+class Reshape(Function):
+    def __init__(self, shape):
+        self.shape = shape
+
+    def forward(self, x):
+        self.x_shape = x.shape
+        y = x.reshape(self.shape)
+        return y
+
+    def backward(self, gy):
+        return gy.reshape(self.x_shape)
+
+
+def _reshape(x, shape):
+    if x.shape == shape:
+        return as_variable(x)
+    return Reshape(shape)(x)
+
+
+class Transpose(Function):
+    def __init__(self, axes=None):
+        self.axes = axes
+
+    def forward(self, x):
+        y = x.transpose(self.axes)
+        return y
+
+    def backward(self, gy):
+        if self.axes is None:
+            return gy.transpose()
+        axes_len = len(self.axes)
+        inv_axes = tuple(np.argsort(np.array(self.axes) % axes_len))
+        return gy.transpose(inv_axes)
+
+def _transpose(x, axes=None):
+    if axes is None and x.ndim <= 1:
+        return as_variable(x)
+    if axes is not None and len(axes) != x.ndim:
+        raise ValueError(
+            f"axes length must be equal to x.ndim. "
+            f"x.ndim: {x.ndim}, axes length: {len(axes)}"
+        )
+    return Transpose(axes)(x)
 
 class Add(Function):
     def forward(self, x0: np.ndarray, x1: np.ndarray) -> np.ndarray:
@@ -349,6 +395,36 @@ def sin(x: Variable) -> Variable:
 
 def cos(x: Variable) -> Variable:
     return Cos()(x)
+
+
+class Tan(Function):
+    def forward(self, x: np.ndarray) -> np.ndarray:
+        y = np.tan(x)
+        return y
+
+    def backward(self, gy: Variable) -> Variable:
+        y = self.outputs[0]()
+        gx = gy * (1 + y * y)
+        return gx
+
+
+class Tanh(Function):
+    def forward(self, x: np.ndarray) -> np.ndarray:
+        y = np.tanh(x)
+        return y
+
+    def backward(self, gy: Variable) -> Variable:
+        y = self.outputs[0]()
+        gx = gy * (1 - y * y)
+        return gx
+
+
+def tan(x: Variable) -> Variable:
+    return Tan()(x)
+
+
+def tanh(x: Variable) -> Variable:
+    return Tanh()(x)
 
 
 def setup_variable():
