@@ -3,6 +3,8 @@ import heapq
 import weakref
 import numpy as np
 
+from dezero import utils
+
 
 class Config:
     enable_backprop = True
@@ -69,6 +71,15 @@ class Variable:
     def transpose(self, axes=None):
         return _transpose(self, axes)
 
+    def sum(self, axis=None, keepdims=False):
+        return sum(self, axis=axis, keepdims=keepdims)
+
+    def sum_to(self, shape):
+        return sum_to(self, shape)
+
+    def broadcast_to(self, shape):
+        return broadcast_to(self, shape)
+
     def astype(self, dtype):
         return Variable(self.data.astype(dtype))
 
@@ -113,7 +124,7 @@ class Variable:
                     if x.grad is None:
                         x.grad = gx
                     else:
-                        x.grad = x.grad + gx # use Variable.__add__
+                        x.grad = x.grad + gx  # use Variable.__add__
                     if x.creator is not None:
                         add_func(x.creator)
 
@@ -206,6 +217,7 @@ class Transpose(Function):
         inv_axes = tuple(np.argsort(np.array(self.axes) % axes_len))
         return gy.transpose(inv_axes)
 
+
 def _transpose(x, axes=None):
     if axes is None and x.ndim <= 1:
         return as_variable(x)
@@ -216,13 +228,80 @@ def _transpose(x, axes=None):
         )
     return Transpose(axes)(x)
 
+
+class Sum(Function):
+    def __init__(self, axis=None, keepdims=False):
+        self.axis = axis
+        self.keepdims = keepdims
+
+    def forward(self, x):
+        self.x_shape = x.shape
+        y = x.sum(axis=self.axis, keepdims=self.keepdims)
+        return y
+
+    def backward(self, gy):
+        gy = utils.reshape_sum_backward(gy, self.x_shape, self.axis, self.keepdims)
+        gx = broadcast_to(gy, self.x_shape)
+        return gx
+
+
+def sum(x, axis=None, keepdims=False):
+    return Sum(axis=axis, keepdims=keepdims)(x)
+
+
+class BroadcastTo(Function):
+    def __init__(self, shape):
+        self.shape = shape
+
+    def forward(self, x):
+        self.x_shape = x.shape
+        y = np.broadcast_to(x, self.shape)
+        return y
+
+    def backward(self, gy):
+        gx = sum_to(gy, self.x_shape)
+        return gx
+
+
+def broadcast_to(x, shape):
+    if x.shape == shape:
+        return as_variable(x)
+    return BroadcastTo(shape)(x)
+
+
+class SumTo(Function):
+    def __init__(self, shape):
+        self.shape = shape
+
+    def forward(self, x):
+        self.x_shape = x.shape
+        y = utils.sum_to(x, self.shape)
+        return y
+
+    def backward(self, gy):
+        gx = broadcast_to(gy, self.x_shape)
+        return gx
+
+
+def sum_to(x, shape):
+    if x.shape == shape:
+        return as_variable(x)
+    return SumTo(shape)(x)
+
+
 class Add(Function):
     def forward(self, x0: np.ndarray, x1: np.ndarray) -> np.ndarray:
+        self.x0_shape = x0.shape
+        self.x1_shape = x1.shape
         y = x0 + x1
         return y
 
     def backward(self, gy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return (gy, gy)
+        gx0, gx1 = gy, gy
+        if self.x0_shape != self.x1_shape:
+            gx0 = sum_to(gx0, self.x0_shape)
+            gx1 = sum_to(gx1, self.x1_shape)
+        return (gx0, gx1)
 
 
 def add(x0: Variable, x1: Variable):
@@ -244,11 +323,17 @@ def neg(x: Variable):
 
 class Sub(Function):
     def forward(self, x0: np.ndarray, x1: np.ndarray) -> np.ndarray:
+        self.x0_shape = x0.shape
+        self.x1_shape = x1.shape
         y = x0 - x1
         return y
 
     def backward(self, gy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        return (gy, -gy)
+        gx0, gx1 = gy, -gy
+        if self.x0_shape != self.x1_shape:
+            gx0 = sum_to(gx0, self.x0_shape)
+            gx1 = sum_to(gx1, self.x1_shape)
+        return (gx0, gx1)
 
 
 def sub(x0: Variable, x1: Variable):
@@ -263,6 +348,8 @@ def rsub(x0: Variable, x1: Variable):
 
 class Mul(Function):
     def forward(self, x0: np.ndarray, x1: np.ndarray) -> np.ndarray:
+        self.x0_shape = x0.shape
+        self.x1_shape = x1.shape
         y = x0 * x1
         return y
 
@@ -270,6 +357,10 @@ class Mul(Function):
         x0, x1 = self.inputs
         gx0 = gy * x1
         gx1 = gy * x0
+        if self.x0_shape != gy.shape:
+            gx0 = sum_to(gx0, self.x0_shape)
+        if self.x1_shape != gy.shape:
+            gx1 = sum_to(gx1, self.x1_shape)
         return gx0, gx1
 
 
@@ -280,6 +371,8 @@ def mul(x0: Variable, x1: Variable):
 
 class Div(Function):
     def forward(self, x0: np.ndarray, x1: np.ndarray) -> np.ndarray:
+        self.x0_shape = x0.shape
+        self.x1_shape = x1.shape
         y = x0 / x1
         return y
 
@@ -287,6 +380,10 @@ class Div(Function):
         x0, x1 = self.inputs
         gx0 = gy / x1
         gx1 = -gy * x0 / (x1**2)
+        if self.x0_shape != gy.shape:
+            gx0 = sum_to(gx0, self.x0_shape)
+        if self.x1_shape != gy.shape:
+            gx1 = sum_to(gx1, self.x1_shape)
         return gx0, gx1
 
 
@@ -315,45 +412,21 @@ def log(x: Variable) -> Variable:
 
 
 class Pow(Function):
-    def forward(self, x0: np.ndarray, x1: np.ndarray) -> np.ndarray:
-        return x0**x1
+    def forward(self, x0, x1):
+        self.x0_shape = x0.shape
+        self.x1_shape = x1.shape
+        return np.power(x0, x1)
 
     def backward(self, gy):
         x0, x1 = self.inputs
-        x0_data = x0.data
-        x1_data = x1.data
 
-        # 可微区域：x0 > 0，全部用 Variable 运算
-        if np.all(x0_data > 0):
-            one = Variable(np.array(1.0))
-            gx0 = gy * x1 * (x0 ** (x1 - one))
-            gx1 = gy * log(x0) * (x0**x1)
-            return gx0, gx1
+        gx0 = gy * x1 * (x0 ** (x1 - 1))
+        gx1 = gy * log(x0) * (x0**x1)
 
-        # 边界区域：沿用原有 numpy 逻辑（这些点通常不可微，高阶导无意义）
-        gy_data = gy.data if isinstance(gy, Variable) else gy
-
-        gx0 = np.zeros_like(x0_data, dtype=np.float64)
-        mask = x0_data != 0
-        gx0[mask] = gy_data[mask] * x1_data * x0_data[mask] ** (x1_data - 1)
-
-        mask = (x0_data == 0) & (x1_data > 1)
-        gx0[mask] = 0
-        mask = (x0_data == 0) & (x1_data == 1)
-        gx0[mask] = gy_data[mask]
-        mask = (x0_data == 0) & (x1_data > 0) & (x1_data < 1)
-        gx0[mask] = np.inf
-        mask = (x0_data == 0) & (x1_data <= 0)
-        gx0[mask] = np.nan
-
-        gx1 = np.full_like(x1_data, np.nan, dtype=np.float64)
-        mask = x0_data > 0
-        gx1[mask] = (
-            gy_data[mask] * np.log(x0_data[mask]) * x0_data[mask] ** x1_data[mask]
-        )
-        mask = (x0_data == 0) & (x1_data > 0)
-        gx1[mask] = 0
-
+        if gx0.shape != self.x0_shape:
+            gx0 = sum_to(gx0, x0.shape)
+        if gx1.shape != self.x1_shape:
+            gx1 = sum_to(gx1, x1.shape)
         return gx0, gx1
 
 

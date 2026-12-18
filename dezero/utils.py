@@ -1,10 +1,9 @@
 import os
 import subprocess
 import numpy as np
-from dezero import Variable, Function
 
 
-def _dot_var(var: Variable, verbose=False) -> str:
+def _dot_var(var, verbose=False) -> str:
     name = (var.name + "=" + str(var.data.round(2))) if var.name is not None else ""
     if var.name is None and type(var.data) is np.ndarray:
         name = f"{var.data.round(2)}"
@@ -14,12 +13,15 @@ def _dot_var(var: Variable, verbose=False) -> str:
     return f'{id(var)} [label="{name}", color="orange", style="filled"]\n'
 
 
-def _dot_func(func: Function) -> str:
+def _dot_func(func) -> str:
     name = func.__class__.__name__
-    name = name.replace('Add', '+').replace('Sub', '-').replace('Mul', '*').replace('Div', '/')
-    label = (
-        f'{id(func)} [label="{name}", shape=hexagon, color="lightblue", style="filled"]\n'
+    name = (
+        name.replace("Add", "+")
+        .replace("Sub", "-")
+        .replace("Mul", "*")
+        .replace("Div", "/")
     )
+    label = f'{id(func)} [label="{name}", shape=hexagon, color="lightblue", style="filled"]\n'
 
     for x in func.inputs:
         label += f"{id(x)} -> {id(func)}\n"
@@ -58,7 +60,7 @@ def get_dot_graph(output, verbose=False) -> str:
     return txt + "}\n"
 
 
-def plot_dot_graph(outputs: list[Variable], verbose=False, filename="graph.png"):
+def plot_dot_graph(outputs, verbose=False, filename="graph.png"):
     dot_graph = get_dot_graph(outputs, verbose)
 
     tmp_dir = os.path.join(os.path.dirname(__file__), ".tmp")
@@ -72,3 +74,40 @@ def plot_dot_graph(outputs: list[Variable], verbose=False, filename="graph.png")
     ext = os.path.splitext(filename)[-1][1:].lower()
     cmd = f"dot {tmp_file} -T {ext} -o {filename} -Gdpi=330"
     subprocess.run(cmd, shell=True)
+
+
+def reshape_sum_backward(gy, x_shape, axis, keepdims=False):
+    if keepdims:
+        return gy
+
+    ndim = len(x_shape)
+
+    if axis is None:
+        return gy.reshape((1,) * ndim)
+
+    if not isinstance(axis, (tuple, list)):
+        axis = (axis,)
+    else:
+        axis = tuple(axis)
+
+    if ndim == 0:
+        return gy
+
+    actual_axis = [a if a >= 0 else a + ndim for a in axis]
+    shape = list(gy.shape)
+    for a in sorted(actual_axis):
+        shape.insert(a, 1)
+
+    return gy.reshape(shape)
+
+
+def sum_to(x: np.ndarray, shape: tuple) -> np.ndarray:
+    ndim = len(shape)
+    lead = x.ndim - ndim
+    lead_axis = tuple(range(lead))
+
+    axis = tuple([i + lead for i, sx in enumerate(shape) if sx == 1])
+    y = x.sum(lead_axis + axis, keepdims=True)
+    if lead > 0:
+        y = y.squeeze(lead_axis)
+    return y
