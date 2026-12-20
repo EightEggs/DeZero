@@ -14,8 +14,12 @@ else:
     from dezero.core import Function
     from dezero.core import as_array
     from dezero.core import as_variable
+    from dezero.core import sum, sum_to, broadcast_to, matmul
+    from dezero.core import sin, cos, tan, tanh
+    from dezero.core import mean_squared_error
     from dezero.core import setup_variable
 
 from dezero.utils import plot_dot_graph
 
 setup_variable()
+__version__ = '0.0.1'
