@@ -15,7 +15,7 @@ else:
     from dezero.core import as_array
     from dezero.core import as_variable
     from dezero.core import sum, sum_to, broadcast_to, matmul
-    from dezero.core import sin, cos, tan, tanh
+    from dezero.core import sin, cos, tan, tanh, linear, sigmoid
     from dezero.core import mean_squared_error
     from dezero.core import setup_variable
 
