@@ -1,0 +1,78 @@
+from dezero.core import Parameter, linear
+import numpy as np
+import weakref
+from collections import OrderedDict
+
+
+class Layer:
+    def __init__(self):
+        self._params = OrderedDict()
+        self._modules = OrderedDict()
+
+    def __setattr__(self, name, value):
+        if isinstance(value, Parameter):
+            self._params[name] = value
+        super().__setattr__(name, value)
+
+    def __getattr__(self, name):
+        params = self.__dict__.get("_params")
+        modules = self.__dict__.get("_modules")
+        if params is not None and name in params:
+            return params[name]
+        if modules is not None and name in modules:
+            return modules[name]
+        raise AttributeError(
+            f"'{type(self).__name__}' object has no attribute '{name}'"
+        )
+
+    def __call__(self, *inputs):
+        outputs = self.forward(*inputs)
+        if not isinstance(outputs, tuple):
+            outputs = (outputs,)
+        self.inputs = [weakref.ref(x) for x in inputs]
+        self.outputs = [weakref.ref(y) for y in outputs]
+        return outputs if len(outputs) > 1 else outputs[0]
+
+    def forward(self, *inputs):
+        raise NotImplementedError()
+
+    def params(self):
+        for param in self._params.values():
+            yield param
+
+    def cleargrads(self):
+        for param in self.params():
+            param.cleargrad()
+
+
+class Linear(Layer):
+    def __init__(self, out_size, nobias=False, dtype=np.float32, in_size=None):
+        super().__init__()
+        self.in_size = in_size
+        self.out_size = out_size
+        self.dtype = dtype
+
+        self.W = Parameter(None, name="W")
+        if self.in_size is not None:
+            self._initW()
+
+        if nobias:
+            self.b = None
+        else:
+            self.b = Parameter(np.zeros(out_size, dtype), name="b")
+
+    def _initW(self):
+        I, O = self.in_size, self.out_size
+        if I is None or I <= 0:
+            raise ValueError("in_size must be a positive integer")
+        W_data = np.random.randn(I, O).astype(self.dtype) * np.sqrt(1 / I)
+        self.W.data = W_data
+        self.W.cleargrad()
+
+    def forward(self, x):
+        if self.W.data is None:
+            self.in_size = x.shape[-1]
+            self._initW()
+
+        y = linear(x, self.W, self.b)
+        return y

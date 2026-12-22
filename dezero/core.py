@@ -1,5 +1,6 @@
 from contextlib import contextmanager, nullcontext
 import heapq
+from types import NoneType
 import weakref
 import numpy as np
 
@@ -28,7 +29,7 @@ class Variable:
             raise TypeError("`name` must be a string or None.")
         if type(data) in (int, float, None, np.int32, np.int64, np.float32, np.float64):
             data = np.array(data)
-        if not isinstance(data, np.ndarray):
+        if not isinstance(data, (np.ndarray, NoneType)):
             raise TypeError(f"Invalid type for data: {type(data).__name__}. ")
         self.data = data
         self.name = name
@@ -148,6 +149,10 @@ def as_variable(x) -> Variable:
     if isinstance(x, Variable):
         return x
     return Variable(x)
+
+
+class Parameter(Variable):
+    pass
 
 
 class Function:
