@@ -18,6 +18,8 @@ else:
     from dezero.core import sin, cos, tan, tanh, linear, sigmoid
     from dezero.core import mean_squared_error
     from dezero.core import setup_variable
+    from dezero.layers import Layer
+    from dezero.models import Model
 
 from dezero.utils import plot_dot_graph
 

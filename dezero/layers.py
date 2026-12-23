@@ -6,21 +6,46 @@ from collections import OrderedDict
 
 class Layer:
     def __init__(self):
-        self._params = OrderedDict()
-        self._modules = OrderedDict()
+        object.__setattr__(self, "_params", OrderedDict())
+        object.__setattr__(self, "_modules", OrderedDict())
 
     def __setattr__(self, name, value):
+        params = self.__dict__.get("_params")
+        modules = self.__dict__.get("_modules")
+        if params is not None:
+            params.pop(name, None)
+        if modules is not None:
+            modules.pop(name, None)
+        self.__dict__.pop(name, None)
+
         if isinstance(value, Parameter):
-            self._params[name] = value
+            params[name] = value
+            return
+        if isinstance(value, Layer):
+            modules[name] = value
+            return
         super().__setattr__(name, value)
 
-    def __getattr__(self, name):
+    def __delattr__(self, name):
         params = self.__dict__.get("_params")
         modules = self.__dict__.get("_modules")
         if params is not None and name in params:
+            del params[name]
+            return
+        if modules is not None and name in modules:
+            del modules[name]
+            return
+        super().__delattr__(name)
+
+    def __getattr__(self, name):
+        params = self.__dict__.get("_params")
+        if params is not None and name in params:
             return params[name]
+
+        modules = self.__dict__.get("_modules")
         if modules is not None and name in modules:
             return modules[name]
+
         raise AttributeError(
             f"'{type(self).__name__}' object has no attribute '{name}'"
         )
@@ -36,9 +61,12 @@ class Layer:
     def forward(self, *inputs):
         raise NotImplementedError()
 
-    def params(self):
-        for param in self._params.values():
+    def params(self, recurse=True):
+        for param in self.__dict__.get("_params").values():
             yield param
+        if recurse:
+            for module in self.__dict__.get("_modules").values():
+                yield from module.params(recurse=True)
 
     def cleargrads(self):
         for param in self.params():
@@ -46,7 +74,7 @@ class Layer:
 
 
 class Linear(Layer):
-    def __init__(self, out_size, nobias=False, dtype=np.float32, in_size=None):
+    def __init__(self, out_size, nobias=False, dtype=np.float64, in_size=None):
         super().__init__()
         self.in_size = in_size
         self.out_size = out_size

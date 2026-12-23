@@ -4,13 +4,17 @@ import numpy as np
 
 
 def _dot_var(var, verbose=False) -> str:
-    name = (var.name + "=" + str(var.data.round(2))) if var.name is not None else ""
-    if var.name is None and type(var.data) is np.ndarray:
-        name = f"{var.data.round(2)}"
+    if var.data is None:
+        label = var.name or ""
+    elif var.name is not None:
+        label = var.name
+    elif np.ndim(var.data) == 0:
+        label = str(var.data.round(2))
+    else:
+        label = str(var.shape)
     if verbose and var.data is not None:
-        name += f": {var.shape} {var.dtype}"
-
-    return f'{id(var)} [label="{name}", color="orange", style="filled"]\n'
+        label += f"\n{var.shape} {var.dtype}"
+    return f'{id(var)} [label="{label}", color="orange", style="filled"]\n'
 
 
 def _dot_func(func) -> str:
