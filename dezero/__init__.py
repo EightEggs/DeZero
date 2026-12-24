@@ -10,18 +10,27 @@ if is_simple_core:
 
 else:
     from dezero.core import Config
-    from dezero.core import Variable
-    from dezero.core import Function
-    from dezero.core import as_array
-    from dezero.core import as_variable
+    from dezero.core import Variable, Parameter, Function
+    from dezero.core import as_array, as_variable
     from dezero.core import sum, sum_to, broadcast_to, matmul
     from dezero.core import sin, cos, tan, tanh, linear, sigmoid
     from dezero.core import mean_squared_error
     from dezero.core import setup_variable
-    from dezero.layers import Layer
-    from dezero.models import Model
+
+    from dezero.layers import Layer, Linear
+    from dezero.models import Model, MLP
+    from dezero.optimizers import (
+        Optimizer,
+        SGD,
+        MomentumSGD,
+        AdaGrad,
+        RMSprop,
+        AdaDelta,
+        Adam,
+        AdamW,
+    )
 
 from dezero.utils import plot_dot_graph
 
 setup_variable()
-__version__ = '0.0.1'
+__version__ = "0.0.1"

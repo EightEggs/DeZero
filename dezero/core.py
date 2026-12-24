@@ -573,8 +573,13 @@ class MeanSquaredError(Function):
 def mean_squared_error(x0, x1):
     return MeanSquaredError()(x0, x1)
 
+_setup_done = False
 
 def setup_variable():
+    global _setup_done
+    if _setup_done:
+            return
+
     Variable.__add__ = add
     Variable.__radd__ = add
     Variable.__mul__ = mul
@@ -586,3 +591,5 @@ def setup_variable():
     Variable.__rpow__ = rpow
     Variable.__truediv__ = div
     Variable.__rtruediv__ = rdiv
+
+    _setup_done = True
