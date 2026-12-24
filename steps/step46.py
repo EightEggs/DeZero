@@ -5,7 +5,7 @@ if "__file__" in globals():
 import time
 import numpy as np
 import matplotlib.pyplot as plt
-from dezero import Variable, Model, sigmoid, mean_squared_error
+from dezero import Variable, sigmoid, mean_squared_error, MLP
 from dezero.optimizers import Adam
 import dezero.layers as L
 
@@ -18,19 +18,7 @@ x, y = Variable(x_np), Variable(y_np)
 
 
 # ----------------- 模型 -----------------
-class TwoLaterNet(Model):
-    def __init__(self, hidden_size, out_size):
-        super().__init__()
-        self.l1 = L.Linear(hidden_size)
-        self.l2 = L.Linear(out_size)
-
-    def forward(self, x):
-        y = sigmoid(self.l1(x))
-        y = self.l2(y)
-        return y
-
-
-model = TwoLaterNet(10, 1)
+model = MLP((10, 1))
 
 # ----------------- 超参 -----------------
 lr = 0.0005
@@ -70,7 +58,7 @@ def count_params(model):
 print("=" * 78)
 print("Initial state")
 print("=" * 78)
-print(f"model     = TwoLaterNet(hidden_size=10, out_size=1)")
+print(f"model     = MLP(hidden_size=10, out_size=1)")
 print(f"optimizer = {type(optimizer).__name__}(lr={lr})")
 print("=" * 78)
 
@@ -114,10 +102,10 @@ print("=" * 78)
 print(f"Done: {iters} iters in {elapsed:.2f}s "
       f"({elapsed / iters * 1000:.3f} ms/iter)")
 print(f"Final loss = {losses[-1]:.6f}")
+print(f"l0.W.shape = {model.l0.W.data.shape}, "
+      f"l0.b.shape = {model.l0.b.data.shape}")
 print(f"l1.W.shape = {model.l1.W.data.shape}, "
       f"l1.b.shape = {model.l1.b.data.shape}")
-print(f"l2.W.shape = {model.l2.W.data.shape}, "
-      f"l2.b.shape = {model.l2.b.data.shape}")
 print(f"total params = {count_params(model)}")
 print("=" * 78)
 
@@ -176,10 +164,10 @@ fig2.tight_layout()
 
 fig3, axes = plt.subplots(2, 2, figsize=(12, 8))
 items = [
-    (axes[0, 0], model.l1.W, "l1.W"),
-    (axes[0, 1], model.l1.b, "l1.b"),
-    (axes[1, 0], model.l2.W, "l2.W"),
-    (axes[1, 1], model.l2.b, "l2.b"),
+    (axes[0, 0], model.l0.W, "l0.W"),
+    (axes[0, 1], model.l0.b, "l0.b"),
+    (axes[1, 0], model.l1.W, "l1.W"),
+    (axes[1, 1], model.l1.b, "l1.b"),
 ]
 for ax, p, name in items:
     if p is None or p.data is None:
