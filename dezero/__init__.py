@@ -11,10 +11,10 @@ if is_simple_core:
 else:
     from dezero.core import Config
     from dezero.core import Variable, Parameter, Function
-    from dezero.core import as_array, as_variable
+    from dezero.core import as_array, as_variable, get_item
     from dezero.core import sum, sum_to, broadcast_to, matmul
     from dezero.core import sin, cos, tan, tanh, linear, sigmoid
-    from dezero.core import mean_squared_error
+    from dezero.core import mean_squared_error, log_softmax, softmax, softmax_cross_entropy
     from dezero.core import setup_variable
 
     from dezero.layers import Layer, Linear

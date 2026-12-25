@@ -1,3 +1,4 @@
+import builtins
 from contextlib import contextmanager, nullcontext
 import heapq
 from types import NoneType
@@ -63,6 +64,12 @@ class Variable:
     @property
     def T(self):
         return self.transpose()
+
+    def max(self, axis=None, keepdims=False):
+        return max(self, axis, keepdims)
+
+    def min(self, axis=None, keepdims=False):
+        return min(self, axis, keepdims)
 
     def reshape(self, *shape):
         if len(shape) == 1 and isinstance(shape[0], (tuple, list)):
@@ -173,7 +180,7 @@ class Function:
         outputs = [Variable(y) for y in ys]
 
         if Config.enable_backprop:
-            self.generation = max(x.generation for x in inputs)
+            self.generation = builtins.max(x.generation for x in inputs)
             for output in outputs:
                 output.set_creator(self)
 
@@ -418,6 +425,21 @@ def rdiv(x0: Variable, x1: Variable):
     return Div()(x1, x0)
 
 
+class Exp(Function):
+    def forward(self, x):
+        y = np.exp(x)
+        return y
+
+    def backward(self, gy):
+        y = self.outputs[0]()
+        gx = gy * y
+        return gx
+
+
+def exp(x):
+    return Exp()(x)
+
+
 class Log(Function):
     def forward(self, x: np.ndarray) -> np.ndarray:
         return np.log(x)
@@ -573,12 +595,226 @@ class MeanSquaredError(Function):
 def mean_squared_error(x0, x1):
     return MeanSquaredError()(x0, x1)
 
+
+class Softmax(Function):
+    def __init__(self, axis=1):
+        super().__init__()
+        self.axis = axis
+
+    def forward(self, x):
+        m = x.max(axis=self.axis, keepdims=True)
+        y = x - m
+        y = np.exp(y)
+        y /= y.sum(axis=self.axis, keepdims=True)
+        return y
+
+    def backward(self, gy):
+        y = self.outputs[0]().data
+        gy_data = gy.data
+        gx = y * gy_data
+        sumdx = gx.sum(axis=self.axis, keepdims=True)
+        gx -= y * sumdx
+        return as_variable(gx)
+
+
+def softmax(x, axis=-1):
+    return Softmax(axis)(x)
+
+
+class LogSoftmax(Function):
+    def __init__(self, axis=1):
+        super().__init__()
+        self.axis = axis
+
+    def forward(self, x):
+        m = x.max(axis=self.axis, keepdims=True)
+        shifted = x - m
+        log_z = np.log(np.exp(shifted).sum(axis=self.axis, keepdims=True))
+        return shifted - log_z
+
+    def backward(self, gy):
+        y = self.outputs[0]().data
+        gy_data = gy.data
+        gx = gy_data - np.exp(y) * gy_data.sum(axis=self.axis, keepdims=True)
+        return as_variable(gx)
+
+
+def log_softmax(x, axis=-1):
+    return LogSoftmax(axis)(x)
+
+
+class SoftmaxCrossEntropy(Function):
+    def __init__(self, axis=1):
+        super().__init__()
+        self.axis = axis
+
+    def forward(self, x, t):
+        N = x.shape[0]
+        m = x.max(axis=self.axis, keepdims=True)
+        shifted = x - m
+        log_z = np.log(np.exp(shifted).sum(axis=self.axis, keepdims=True))
+        log_p = shifted - log_z
+        t_data = t.ravel()
+        log_p = log_p[np.arange(N), t_data]
+        return -log_p.sum() / N
+
+    def backward(self, gy):
+        x, t = self.inputs
+        N, CLS_NUM = x.shape
+        gy_data = gy.data / N
+
+        x_data = x.data
+        m = x_data.max(axis=self.axis, keepdims=True)
+        shifted = x_data - m
+        exp_x = np.exp(shifted)
+        y_data = exp_x / exp_x.sum(axis=self.axis, keepdims=True)
+
+        t_data = t.data.ravel()
+        t_onehot = np.eye(CLS_NUM, dtype=t_data.dtype)[t_data]
+        gx = (y_data - t_onehot) * gy_data
+        return as_variable(gx)
+
+
+def softmax_cross_entropy(x, t, axis=-1):
+    return SoftmaxCrossEntropy(axis)(x, t)
+
+
+class Max(Function):
+    def __init__(self, axis=None, keepdims=False):
+        super().__init__()
+        self.axis = axis
+        self.keepdims = keepdims
+
+    def forward(self, x):
+        return x.max(axis=self.axis, keepdims=self.keepdims)
+
+    def backward(self, gy):
+        x = self.inputs[0]
+        y = self.outputs[0]().data
+
+        shape = tuple(utils.max_backward_shape(x, self.axis))
+        gy_data = gy.data.reshape(shape)
+        y_data = y.reshape(shape)
+
+        cond = x.data == y_data
+        gy_b = np.broadcast_to(gy_data, cond.shape)
+
+        count = cond.sum(axis=self.axis, keepdims=True)
+        count = np.maximum(count, 1)  # 防 NaN 输入导致 0 除
+        gx = gy_b * (cond / count)
+        return as_variable(gx)
+
+
+class Min(Max):
+    def forward(self, x):
+        return x.min(axis=self.axis, keepdims=self.keepdims)
+
+
+def max(x, axis=None, keepdims=False):
+    return Max(axis, keepdims)(x)
+
+
+def min(x, axis=None, keepdims=False):
+    return Min(axis, keepdims)(x)
+
+
+class Clip(Function):
+    def __init__(self, x_min, x_max):
+        super().__init__()
+        self.x_min = x_min
+        self.x_max = x_max
+
+    def forward(self, x):
+        return np.clip(x, self.x_min, self.x_max)
+
+    def backward(self, gy):
+        x = self.inputs[0]
+        x_data = x.data
+
+        mask = np.ones_like(x_data, dtype=bool)
+        if self.x_min is not None:
+            mask &= x_data >= self.x_min
+        if self.x_max is not None:
+            mask &= x_data <= self.x_max
+
+        # x_min >= x_max 时 np.clip 输出常数，梯度应为 0
+        if (
+            self.x_min is not None
+            and self.x_max is not None
+            and np.isscalar(self.x_min)
+            and np.isscalar(self.x_max)
+            and self.x_min >= self.x_max
+        ):
+            mask = np.zeros_like(x_data, dtype=bool)
+
+        gx = gy.data * mask
+        return as_variable(gx)
+
+
+def clip(x, x_min, x_max):
+    return Clip(x_min, x_max)(x)
+
+
+def _is_basic_indexing(slices) -> bool:
+    if slices is Ellipsis or slices is None:
+        return True
+    if isinstance(slices, slice):
+        return True
+    if isinstance(slices, bool):
+        return False
+    if isinstance(slices, int):
+        return True
+    if isinstance(slices, tuple):
+        return all(_is_basic_indexing(s) for s in slices)
+    return False
+
+
+class GetItem(Function):
+    def __init__(self, slices):
+        super().__init__()
+        self.slices = slices.copy() if isinstance(slices, list) else slices
+
+    def forward(self, x):
+        return x[self.slices]
+
+    def backward(self, gy):
+        x = self.inputs[0]
+        f = GetItemGrad(self.slices, x.shape)
+        return f(gy)
+
+
+class GetItemGrad(Function):
+    def __init__(self, slices, in_shape):
+        super().__init__()
+        self.slices = slices
+        self.in_shape = in_shape
+
+    def forward(self, gy):
+        gx = np.zeros(self.in_shape, dtype=gy.dtype)
+        if _is_basic_indexing(self.slices):
+            gx[self.slices] = gy
+        else:
+            np.add.at(gx, self.slices, gy)
+        return gx
+
+    def backward(self, ggx):
+        return get_item(ggx, self.slices)
+
+
+def get_item(x, slices):
+    return GetItem(slices)(x)
+
+
+################ SETUP ################
+
+
 _setup_done = False
+
 
 def setup_variable():
     global _setup_done
     if _setup_done:
-            return
+        return
 
     Variable.__add__ = add
     Variable.__radd__ = add
@@ -591,5 +827,9 @@ def setup_variable():
     Variable.__rpow__ = rpow
     Variable.__truediv__ = div
     Variable.__rtruediv__ = rdiv
+    Variable.__getitem__ = get_item
 
     _setup_done = True
+
+
+################ SETUP ################
