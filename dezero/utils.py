@@ -115,3 +115,23 @@ def sum_to(x: np.ndarray, shape: tuple) -> np.ndarray:
     if lead > 0:
         y = y.squeeze(lead_axis)
     return y
+
+
+def pair(x):
+    if isinstance(x, int):
+        return (x, x)
+    elif isinstance(x, tuple):
+        assert len(x) == 2
+        return x
+    else:
+        raise ValueError("type(x) must be int or tuple")
+
+
+def accuracy(y, t):
+    from dezero.core import as_variable, as_array
+
+    y, t = as_variable(y), as_variable(t)
+
+    pred = y.data.argmax(axis=1).reshape(t.shape)
+    acc = (pred == t.data).mean()
+    return as_array(acc)

@@ -29,8 +29,9 @@ else:
         Adam,
         AdamW,
     )
+    from dezero.datasets import Dataset, Spiral
 
-from dezero.utils import plot_dot_graph
+from dezero.utils import plot_dot_graph, accuracy
 
 setup_variable()
 __version__ = "0.0.1"

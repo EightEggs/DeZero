@@ -1,5 +1,6 @@
 if "__file__" in globals():
     import os, sys
+
     sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 import time
@@ -34,7 +35,7 @@ def grad_norm(model):
     total = 0.0
     for p in model.params():
         if p.grad is not None:
-            total += float(np.sum(p.grad.data ** 2))
+            total += float(np.sum(p.grad.data**2))
     return float(np.sqrt(total))
 
 
@@ -42,7 +43,7 @@ def param_norm(model):
     total = 0.0
     for p in model.params():
         if p.data is not None:
-            total += float(np.sum(p.data ** 2))
+            total += float(np.sum(p.data**2))
     return float(np.sqrt(total))
 
 
@@ -81,7 +82,7 @@ for i in range(iters):
     gn = grad_norm(model)
     pn = param_norm(model)
 
-    optimizer.update()   # ← 替换原来的 for p in model.params(): p.data -= lr * ...
+    optimizer.update()  # ← 替换原来的 for p in model.params(): p.data -= lr * ...
 
     losses.append(float(loss.data))
     gn_hist.append(gn)
@@ -93,19 +94,20 @@ for i in range(iters):
 
     if i % log_every == 0 or i == iters - 1:
         elapsed = time.time() - t0
-        print(f"{i:>6} | loss={float(loss.data):>10.6f} "
-              f"| grad={gn:>8.4f} | param={pn:>6.3f} "
-              f"| t={elapsed:>6.2f}s")
+        print(
+            f"{i:>6} | loss={float(loss.data):>10.6f} "
+            f"| grad={gn:>8.4f} | param={pn:>6.3f} "
+            f"| t={elapsed:>6.2f}s"
+        )
 
 elapsed = time.time() - t0
 print("=" * 78)
-print(f"Done: {iters} iters in {elapsed:.2f}s "
-      f"({elapsed / iters * 1000:.3f} ms/iter)")
+print(
+    f"Done: {iters} iters in {elapsed:.2f}s " f"({elapsed / iters * 1000:.3f} ms/iter)"
+)
 print(f"Final loss = {losses[-1]:.6f}")
-print(f"l0.W.shape = {model.l0.W.data.shape}, "
-      f"l0.b.shape = {model.l0.b.data.shape}")
-print(f"l1.W.shape = {model.l1.W.data.shape}, "
-      f"l1.b.shape = {model.l1.b.data.shape}")
+print(f"l0.W.shape = {model.l0.W.data.shape}, " f"l0.b.shape = {model.l0.b.data.shape}")
+print(f"l1.W.shape = {model.l1.W.data.shape}, " f"l1.b.shape = {model.l1.b.data.shape}")
 print(f"total params = {count_params(model)}")
 print("=" * 78)
 
@@ -122,14 +124,12 @@ order = np.argsort(x_np[:, 0])
 x_sorted = x_np[order, 0]
 
 fig1, ax = plt.subplots(figsize=(8, 5))
-ax.scatter(x_np[:, 0], y_np[:, 0], s=18, alpha=0.5,
-           color="gray", label="data")
+ax.scatter(x_np[:, 0], y_np[:, 0], s=18, alpha=0.5, color="gray", label="data")
 snap_keys = sorted(snapshots.keys())
 cmap = plt.get_cmap("viridis")
 for j, k in enumerate(snap_keys):
     color = cmap(j / max(1, len(snap_keys) - 1))
-    ax.plot(x_sorted, snapshots[k][order, 0],
-            color=color, lw=1.6, label=f"step {k}")
+    ax.plot(x_sorted, snapshots[k][order, 0], color=color, lw=1.6, label=f"step {k}")
 ax.set_xlabel("x")
 ax.set_ylabel("y")
 ax.set_title("Fit progression")
@@ -140,26 +140,34 @@ fig1.tight_layout()
 fig2, axes = plt.subplots(2, 2, figsize=(13, 9))
 ax = axes[0, 0]
 ax.plot(steps, losses, lw=1)
-ax.set_xlabel("iter"); ax.set_ylabel("MSE loss")
-ax.set_title("Loss (linear)"); ax.grid(alpha=0.3)
+ax.set_xlabel("iter")
+ax.set_ylabel("MSE loss")
+ax.set_title("Loss (linear)")
+ax.grid(alpha=0.3)
 
 ax = axes[0, 1]
 ax.plot(steps, np.maximum(losses, 1e-12), lw=1)
 ax.set_yscale("log")
-ax.set_xlabel("iter"); ax.set_ylabel("MSE loss (log)")
-ax.set_title("Loss (log scale)"); ax.grid(alpha=0.3, which="both")
+ax.set_xlabel("iter")
+ax.set_ylabel("MSE loss (log)")
+ax.set_title("Loss (log scale)")
+ax.grid(alpha=0.3, which="both")
 
 ax = axes[1, 0]
 ax.plot(steps, np.maximum(gn_hist, 1e-12), lw=1)
 ax.set_yscale("log")
-ax.set_xlabel("iter"); ax.set_ylabel("grad norm (log)")
-ax.set_title("Gradient norm"); ax.grid(alpha=0.3, which="both")
+ax.set_xlabel("iter")
+ax.set_ylabel("grad norm (log)")
+ax.set_title("Gradient norm")
+ax.grid(alpha=0.3, which="both")
 
 ax = axes[1, 1]
 ax.plot(steps, np.maximum(pn_hist, 1e-12), lw=1)
 ax.set_yscale("log")
-ax.set_xlabel("iter"); ax.set_ylabel("param norm (log)")
-ax.set_title("Parameter norm"); ax.grid(alpha=0.3, which="both")
+ax.set_xlabel("iter")
+ax.set_ylabel("param norm (log)")
+ax.set_title("Parameter norm")
+ax.grid(alpha=0.3, which="both")
 fig2.tight_layout()
 
 fig3, axes = plt.subplots(2, 2, figsize=(12, 8))
