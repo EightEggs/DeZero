@@ -13,7 +13,7 @@ else:
     from dezero.core import Variable, Parameter, Function
     from dezero.core import as_array, as_variable, get_item
     from dezero.core import sum, sum_to, broadcast_to, matmul
-    from dezero.core import sin, cos, tan, tanh, linear, sigmoid
+    from dezero.core import sin, cos, tan, tanh, linear, sigmoid, relu
     from dezero.core import mean_squared_error, log_softmax, softmax, softmax_cross_entropy
     from dezero.core import setup_variable
 
@@ -29,7 +29,7 @@ else:
         Adam,
         AdamW,
     )
-    from dezero.datasets import Dataset, Spiral
+    from dezero.datasets import Dataset, DataLoader
 
 from dezero.utils import plot_dot_graph, accuracy
 

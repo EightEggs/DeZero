@@ -1,6 +1,10 @@
 import os
 import subprocess
 import numpy as np
+from urllib.parse import urlparse
+from urllib.request import Request, urlopen
+from tqdm import tqdm
+from pathlib import Path
 
 
 def _dot_var(var, verbose=False) -> str:
@@ -135,3 +139,59 @@ def accuracy(y, t):
     pred = y.data.argmax(axis=1).reshape(t.shape)
     acc = (pred == t.data).mean()
     return as_array(acc)
+
+
+CACHE_DIR = Path(__file__).resolve().parent / ".tmp"
+
+
+def get_file(url, file_name=None):
+    """Download a file from the url if it is not in the cache.
+
+    The file is cached under ``<dezero>/.tmp``.
+    """
+    if file_name is None:
+        name = os.path.basename(urlparse(url).path)
+        if not name:
+            raise ValueError(f"Cannot infer file name from URL: {url}")
+        file_name = name
+
+    file_path = CACHE_DIR / file_name
+    if file_path.exists():
+        return str(file_path)
+
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+
+    tmp_path = file_path.with_suffix(file_path.suffix + ".part")
+    print(f"Downloading: {file_name}")
+    try:
+        req = Request(url, headers={"User-Agent": "Mozilla/5.0 (DeZero)"})
+        with urlopen(req, timeout=30) as resp, open(tmp_path, "wb") as f:
+            content_length = resp.headers.get("Content-Length")
+            try:
+                total = int(content_length)
+            except (TypeError, ValueError):
+                total = None
+
+            with tqdm(
+                total=total,
+                unit="B",
+                unit_scale=True,
+                unit_divisor=1024,
+                desc=file_name,
+                leave=False,
+                disable=None,
+            ) as pbar:
+                while True:
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    pbar.update(len(chunk))
+
+        os.replace(tmp_path, file_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    print("Done")
+    return str(file_path)

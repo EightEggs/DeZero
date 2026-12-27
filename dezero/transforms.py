@@ -75,10 +75,10 @@ class ToArray:
             return img.astype(self.dtype, copy=False)
         if isinstance(img, Image.Image):
             arr = np.asarray(img)
-            if arr.ndim == 2:                       # (H, W)
-                arr = arr[np.newaxis, ...]          # → (1, H, W)
-            elif arr.ndim == 3:                     # (H, W, C)
-                arr = arr.transpose(2, 0, 1)        # → (C, H, W)
+            if arr.ndim == 2:  # (H, W)
+                arr = arr[np.newaxis, ...]  # → (1, H, W)
+            elif arr.ndim == 3:  # (H, W, C)
+                arr = arr.transpose(2, 0, 1)  # → (C, H, W)
             else:
                 raise ValueError(f"Unsupported image shape: {arr.shape}")
             return arr.astype(self.dtype)
@@ -94,9 +94,9 @@ class ToPIL:
     def __call__(self, array):
         if isinstance(array, Image.Image):
             return array
-        if array.ndim == 2:                         # (H, W)
+        if array.ndim == 2:  # (H, W)
             data = array
-        elif array.ndim == 3:                       # (C, H, W)
+        elif array.ndim == 3:  # (C, H, W)
             data = array.transpose(1, 2, 0)
             if data.shape[-1] == 1:
                 data = data[..., 0]
@@ -178,4 +178,9 @@ class AsType:
         return f"AsType(dtype={self.dtype})"
 
 
-ToFloat = AsType(dtype=np.float64)
+ToFloat = AsType
+
+
+class ToInt(AsType):
+    def __init__(self, dtype=int):
+        self.dtype = dtype

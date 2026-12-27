@@ -6,7 +6,7 @@ if "__file__" in globals():
 import numpy as np
 import matplotlib.pyplot as plt
 from dezero.datasets import Spiral, DataLoader
-from dezero import MLP, SGD, softmax_cross_entropy, Config, accuracy
+from dezero import MLP, Adam, softmax_cross_entropy, Config, accuracy, relu
 
 np.random.seed(0)
 
@@ -26,12 +26,12 @@ print(
 )
 
 # ----------------- 超参 -----------------
-max_epoch = 1000
-hidden_size = 10
-lr = 0.8
+max_epoch = 500
+hidden_size = 100
+lr = 0.002
 
-model = MLP((hidden_size, 3))
-optimizer = SGD(lr).setup(model)
+model = MLP((hidden_size, 3), activation=relu)
+optimizer = Adam(alpha=lr).setup(model)
 
 # ----------------- 训练 -----------------
 train_loss_hist = []

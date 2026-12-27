@@ -1,6 +1,7 @@
 import builtins
 from contextlib import contextmanager, nullcontext
 import heapq
+from turtle import forward
 from types import NoneType
 import weakref
 import numpy as np
@@ -577,6 +578,20 @@ class Sigmoid(Function):
 def sigmoid(x):
     return Sigmoid()(x)
 
+
+class ReLU(Function):
+    def forward(self, x):
+        return np.maximum(x, 0)
+
+    def backward(self, gy):
+        x = self.inputs[0]
+        mask = x.data > 0
+        gx = gy.data * mask
+        return gx
+
+
+def relu(x):
+    return ReLU()(x)
 
 class MeanSquaredError(Function):
     def forward(self, x0, x1):
