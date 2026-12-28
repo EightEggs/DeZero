@@ -1,0 +1,29 @@
+# ============================================================================
+# DeZero (Asakawa Version) dependencies
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Required: imported by the dezero package itself
+# ----------------------------------------------------------------------------
+numpy>=2.0,<3
+matplotlib>=3.8
+Pillow>=10.0
+tqdm>=4.66
+
+# ----------------------------------------------------------------------------
+# Optional: only needed by some examples / visualization helpers
+# Uncomment the ones you need.
+# ----------------------------------------------------------------------------
+# networkx>=3.0            # steps/step05.py (computational graph example)
+# graphviz>=0.20           # steps/step25.py (Python package)
+#                           # Note: dezero.utils.plot_dot_graph also requires
+#                           # the Graphviz "dot" executable on PATH.
+
+# ----------------------------------------------------------------------------
+# Optional: GPU acceleration (CuPy)
+# Install only the variant matching your platform and GPU runtime.
+# Only tested on AMD RX 9070XT.
+# ----------------------------------------------------------------------------
+# pip command example:
+# pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,device-gfx1201,devel]==10.2.0"
+
