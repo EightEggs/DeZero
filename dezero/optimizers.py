@@ -1,5 +1,7 @@
 import numpy as np
 from typing import Callable
+
+from dezero import cuda
 from dezero.core import Parameter
 
 
@@ -55,7 +57,8 @@ class MomentumSGD(Optimizer):
         key = id(param)
         v = self.vs.get(key)
         if v is None:
-            v = np.zeros_like(param.data)
+            xp = cuda.get_array_module(param.data)
+            v = xp.zeros_like(param.data)
             self.vs[key] = v
 
         v[:] = self.momentum * v - self.lr * param.grad.data
@@ -73,12 +76,14 @@ class AdaGrad(Optimizer):
         key = id(param)
         h = self.h.get(key)
         if h is None:
-            h = np.zeros_like(param.data)
+            xp = cuda.get_array_module(param.data)
+            h = xp.zeros_like(param.data)
             self.h[key] = h
 
+        xp = cuda.get_array_module(param.data)
         grad = param.grad.data
         h[:] += grad**2
-        param.data -= self.lr * grad / (np.sqrt(h) + self.eps)
+        param.data -= self.lr * grad / (xp.sqrt(h) + self.eps)
 
 
 class RMSprop(Optimizer):
@@ -95,12 +100,14 @@ class RMSprop(Optimizer):
         key = id(param)
         ms = self.ms.get(key)
         if ms is None:
-            ms = np.zeros_like(param.data)
+            xp = cuda.get_array_module(param.data)
+            ms = xp.zeros_like(param.data)
             self.ms[key] = ms
 
+        xp = cuda.get_array_module(param.data)
         grad = param.grad.data
         ms[:] = self.decay_rate * ms + (1 - self.decay_rate) * grad**2
-        param.data -= self.lr * grad / (np.sqrt(ms) + self.eps)
+        param.data -= self.lr * grad / (xp.sqrt(ms) + self.eps)
 
 
 class AdaDelta(Optimizer):
@@ -113,18 +120,19 @@ class AdaDelta(Optimizer):
 
     def update_one(self, param: "Parameter") -> None:
         key = id(param)
+        xp = cuda.get_array_module(param.data)
         ms = self.ms.get(key)
         if ms is None:
-            ms = np.zeros_like(param.data)
+            ms = xp.zeros_like(param.data)
             self.ms[key] = ms
         vhat = self.vhat.get(key)
         if vhat is None:
-            vhat = np.zeros_like(param.data)
+            vhat = xp.zeros_like(param.data)
             self.vhat[key] = vhat
 
         grad = param.grad.data
         ms[:] = self.rho * ms + (1 - self.rho) * grad**2
-        delta = (np.sqrt(vhat + self.eps) / np.sqrt(ms + self.eps)) * grad
+        delta = (xp.sqrt(vhat + self.eps) / xp.sqrt(ms + self.eps)) * grad
         vhat[:] = self.rho * vhat + (1 - self.rho) * delta**2
         param.data -= delta
 
@@ -148,13 +156,14 @@ class Adam(Optimizer):
 
     def update_one(self, param: "Parameter") -> None:
         key = id(param)
+        xp = cuda.get_array_module(param.data)
         m = self.m.get(key)
         if m is None:
-            m = np.zeros_like(param.data)
+            m = xp.zeros_like(param.data)
             self.m[key] = m
         v = self.v.get(key)
         if v is None:
-            v = np.zeros_like(param.data)
+            v = xp.zeros_like(param.data)
             self.v[key] = v
         t = self.t.get(key, 0) + 1
         self.t[key] = t
@@ -166,7 +175,7 @@ class Adam(Optimizer):
         m_hat = m / (1 - self.beta1**t)
         v_hat = v / (1 - self.beta2**t)
 
-        param.data -= self.alpha * m_hat / (np.sqrt(v_hat) + self.eps)
+        param.data -= self.alpha * m_hat / (xp.sqrt(v_hat) + self.eps)
 
 
 class AdamW(Adam):

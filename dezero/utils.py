@@ -12,7 +12,7 @@ def _dot_var(var, verbose=False) -> str:
         label = var.name or ""
     elif var.name is not None:
         label = var.name
-    elif np.ndim(var.data) == 0:
+    elif var.data.ndim == 0:
         label = str(var.data.round(2))
     else:
         label = str(var.shape)
@@ -72,16 +72,26 @@ def plot_dot_graph(outputs, verbose=False, filename="graph.png"):
     dot_graph = get_dot_graph(outputs, verbose)
 
     tmp_dir = os.path.join(os.path.dirname(__file__), ".tmp")
-    if not os.path.exists(tmp_dir):
-        os.mkdir(tmp_dir)
+    os.makedirs(tmp_dir, exist_ok=True)
     tmp_file = os.path.join(tmp_dir, "tmp.dot")
 
-    with open(tmp_file, "w") as f:
+    with open(tmp_file, "w", encoding="utf-8") as f:
         f.write(dot_graph)
 
     ext = os.path.splitext(filename)[-1][1:].lower()
-    cmd = f"dot {tmp_file} -T {ext} -o {filename} -Gdpi=330"
-    subprocess.run(cmd, shell=True)
+    if not ext:
+        raise ValueError("filename must include an extension, e.g. 'graph.png'")
+    cmd = ["dot", tmp_file, "-T", ext, "-o", filename, "-Gdpi=330"]
+    try:
+        subprocess.run(cmd, check=True)
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "Graphviz 'dot' command was not found. Install Graphviz to render graphs."
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            f"Graphviz failed to render {filename!r} (exit code {exc.returncode})."
+        ) from exc
 
 
 def reshape_sum_backward(gy, x_shape, axis, keepdims=False):
@@ -121,14 +131,34 @@ def sum_to(x: np.ndarray, shape: tuple) -> np.ndarray:
     return y
 
 
-def pair(x):
-    if isinstance(x, int):
-        return (x, x)
-    elif isinstance(x, tuple):
-        assert len(x) == 2
-        return x
+def max_backward_shape(x, axis):
+    """Shape to reshape ``gy``/``y`` to before broadcasting in Max.backward.
+
+    Negative axes are normalized so that e.g. ``axis=-1`` works for any ndim.
+    """
+    if axis is None:
+        axes = set(range(x.ndim))
     else:
-        raise ValueError("type(x) must be int or tuple")
+        if isinstance(axis, (int, np.integer)):
+            axis = (axis,)
+        axes = set()
+        for ax in axis:
+            if not -x.ndim <= ax < x.ndim:
+                raise ValueError(
+                    f"axis {ax} is out of bounds for array of dimension {x.ndim}"
+                )
+            axes.add(ax % x.ndim)
+    return [1 if i in axes else size for i, size in enumerate(x.shape)]
+
+
+def pair(x):
+    if isinstance(x, (int, np.integer)):
+        return (x, x)
+    if isinstance(x, tuple):
+        if len(x) != 2:
+            raise ValueError("tuple must have exactly two elements")
+        return x
+    raise ValueError("type(x) must be int or tuple")
 
 
 def accuracy(y, t):

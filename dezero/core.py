@@ -1,12 +1,10 @@
 import builtins
 from contextlib import contextmanager, nullcontext
 import heapq
-from turtle import forward
-from types import NoneType
 import weakref
 import numpy as np
 
-from dezero import utils
+from dezero import cuda, utils
 
 
 class Config:
@@ -29,10 +27,15 @@ class Variable:
     def __init__(self, data, name: str = None):
         if not isinstance(name, str) and name is not None:
             raise TypeError("`name` must be a string or None.")
-        if type(data) in (int, float, None, np.int32, np.int64, np.float32, np.float64):
-            data = np.array(data)
-        if not isinstance(data, (np.ndarray, NoneType)):
-            raise TypeError(f"Invalid type for data: {type(data).__name__}. ")
+        if data is not None and not isinstance(data, cuda.array_types):
+            if np.isscalar(data) and not isinstance(data, (str, bytes)):
+                data = np.array(data)
+            else:
+                raise TypeError(
+                    "Invalid type for data: "
+                    f"{type(data).__name__}. Expected a NumPy/CuPy array, "
+                    "a number, or None."
+                )
         self.data = data
         self.name = name
         self.grad = None
@@ -92,6 +95,18 @@ class Variable:
     def astype(self, dtype):
         return Variable(self.data.astype(dtype))
 
+    def to_cpu(self):
+        """Move ``self.data`` to host memory (NumPy)."""
+        if self.data is not None:
+            self.data = cuda.as_numpy(self.data)
+        return self
+
+    def to_gpu(self):
+        """Move ``self.data`` to GPU memory (CuPy)."""
+        if self.data is not None:
+            self.data = cuda.as_cupy(self.data)
+        return self
+
     def set_creator(self, func: "Function"):
         self.creator = func
         self.generation = func.generation + 1
@@ -99,6 +114,9 @@ class Variable:
     def backward(self, retain_grad=False, create_graph=False):
         if not Config.enable_backprop:
             raise RuntimeError("backprop is disabled by `Config.no_backprop()`.")
+
+        if self.data is None:
+            raise RuntimeError("cannot backward: `self.data` is None.")
 
         if self.creator is None:
             raise RuntimeError(
@@ -108,7 +126,8 @@ class Variable:
             )
 
         if self.grad is None:
-            self.grad = Variable(np.ones_like(self.data))
+            xp = cuda.get_array_module(self.data)
+            self.grad = Variable(xp.ones_like(self.data))
 
         funcs = []
         seen_set = set()
@@ -145,11 +164,11 @@ class Variable:
         self.grad = None
 
 
-def as_array(x) -> np.ndarray:
+def as_array(x, array_module=np) -> np.ndarray:
     if isinstance(x, Variable):
         return x.data
     if np.isscalar(x):
-        return np.array(x)
+        return array_module.array(x)
     return x
 
 
@@ -157,6 +176,33 @@ def as_variable(x) -> Variable:
     if isinstance(x, Variable):
         return x
     return Variable(x)
+
+
+def _as_operand(x, xp):
+    """Prepare a non-Variable operand for an operation on module ``xp``.
+
+    Scalars and plain arrays are converted to the module of the other operand
+    so that e.g. ``cupy_variable + 1`` works without surprising the user.
+    Variables with data on a different module raise a clear error instead of
+    silently copying gradients across devices.
+    """
+    if isinstance(x, Variable):
+        if x.data is not None and cuda.get_array_module(x.data) is not xp:
+            raise TypeError(
+                "Cannot mix NumPy and CuPy Variables in one operation. "
+                "Move them to the same device first with `to_cpu()` or "
+                "`to_gpu()`."
+            )
+        return x
+    if x is None:
+        return None
+    if np.isscalar(x):
+        return xp.array(x)
+    if isinstance(x, np.ndarray):
+        return x if xp is np else xp.asarray(x)
+    if cuda.gpu_enable and isinstance(x, cuda.cupy.ndarray):
+        return x if xp is not np else cuda.as_numpy(x)
+    return x
 
 
 class Parameter(Variable):
@@ -175,6 +221,14 @@ class Function:
     def __call__(self, *inputs: Variable) -> list[Variable] | Variable:
         inputs = [as_variable(x) for x in inputs]
         xs = [x.data for x in inputs]
+
+        modules = {cuda.get_array_module(x) for x in xs if x is not None}
+        if len(modules) > 1:
+            raise TypeError(
+                "Cannot mix NumPy and CuPy arrays in one operation. "
+                "Move all inputs to the same device first."
+            )
+
         ys = self.forward(*xs)
         if not isinstance(ys, tuple):
             ys = (ys,)
@@ -268,7 +322,8 @@ class BroadcastTo(Function):
 
     def forward(self, x):
         self.x_shape = x.shape
-        y = np.broadcast_to(x, self.shape)
+        xp = cuda.get_array_module(x)
+        y = xp.broadcast_to(x, self.shape)
         return y
 
     def backward(self, gy):
@@ -334,7 +389,8 @@ class Add(Function):
 
 
 def add(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Add()(x0, x1)
 
 
@@ -366,12 +422,14 @@ class Sub(Function):
 
 
 def sub(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Sub()(x0, x1)
 
 
 def rsub(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Sub()(x1, x0)
 
 
@@ -394,7 +452,8 @@ class Mul(Function):
 
 
 def mul(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Mul()(x0, x1)
 
 
@@ -417,18 +476,21 @@ class Div(Function):
 
 
 def div(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Div()(x0, x1)
 
 
 def rdiv(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Div()(x1, x0)
 
 
 class Exp(Function):
     def forward(self, x):
-        y = np.exp(x)
+        xp = cuda.get_array_module(x)
+        y = xp.exp(x)
         return y
 
     def backward(self, gy):
@@ -443,7 +505,8 @@ def exp(x):
 
 class Log(Function):
     def forward(self, x: np.ndarray) -> np.ndarray:
-        return np.log(x)
+        xp = cuda.get_array_module(x)
+        return xp.log(x)
 
     def backward(self, gy):
         x = self.inputs[0]
@@ -459,7 +522,8 @@ class Pow(Function):
     def forward(self, x0, x1):
         self.x0_shape = x0.shape
         self.x1_shape = x1.shape
-        return np.power(x0, x1)
+        xp = cuda.get_array_module(x0)
+        return xp.power(x0, x1)
 
     def backward(self, gy):
         x0, x1 = self.inputs
@@ -475,18 +539,21 @@ class Pow(Function):
 
 
 def pow(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Pow()(x0, x1)
 
 
 def rpow(x0: Variable, x1: Variable):
-    x1 = as_variable(x1)
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return Pow()(x1, x0)
 
 
 class Sin(Function):
     def forward(self, x: np.ndarray) -> np.ndarray:
-        y = np.sin(x)
+        xp = cuda.get_array_module(x)
+        y = xp.sin(x)
         return y
 
     def backward(self, gy: Variable) -> Variable:
@@ -497,7 +564,8 @@ class Sin(Function):
 
 class Cos(Function):
     def forward(self, x: np.ndarray) -> np.ndarray:
-        y = np.cos(x)
+        xp = cuda.get_array_module(x)
+        y = xp.cos(x)
         return y
 
     def backward(self, gy: Variable) -> Variable:
@@ -516,7 +584,8 @@ def cos(x: Variable) -> Variable:
 
 class Tan(Function):
     def forward(self, x: np.ndarray) -> np.ndarray:
-        y = np.tan(x)
+        xp = cuda.get_array_module(x)
+        y = xp.tan(x)
         return y
 
     def backward(self, gy: Variable) -> Variable:
@@ -527,7 +596,8 @@ class Tan(Function):
 
 class Tanh(Function):
     def forward(self, x: np.ndarray) -> np.ndarray:
-        y = np.tanh(x)
+        xp = cuda.get_array_module(x)
+        y = xp.tanh(x)
         return y
 
     def backward(self, gy: Variable) -> Variable:
@@ -566,7 +636,8 @@ def linear(x, W, b=None):
 class Sigmoid(Function):
     def forward(self, x):
         # y = 1 / (1 + exp(-x))
-        y = np.tanh(x * 0.5) * 0.5 + 0.5  # Better implementation
+        xp = cuda.get_array_module(x)
+        y = xp.tanh(x * 0.5) * 0.5 + 0.5  # Better implementation
         return y
 
     def backward(self, gy):
@@ -581,13 +652,14 @@ def sigmoid(x):
 
 class ReLU(Function):
     def forward(self, x):
-        return np.maximum(x, 0)
+        xp = cuda.get_array_module(x)
+        return xp.maximum(x, 0)
 
     def backward(self, gy):
         x = self.inputs[0]
         mask = x.data > 0
-        gx = gy.data * mask
-        return gx
+        # Return a Variable (not a raw array) so higher-order graphs stay valid.
+        return gy * mask
 
 
 def relu(x):
@@ -608,6 +680,8 @@ class MeanSquaredError(Function):
 
 
 def mean_squared_error(x0, x1):
+    x0 = as_variable(x0)
+    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
     return MeanSquaredError()(x0, x1)
 
 
@@ -617,19 +691,18 @@ class Softmax(Function):
         self.axis = axis
 
     def forward(self, x):
+        xp = cuda.get_array_module(x)
         m = x.max(axis=self.axis, keepdims=True)
         y = x - m
-        y = np.exp(y)
+        y = xp.exp(y)
         y /= y.sum(axis=self.axis, keepdims=True)
         return y
 
     def backward(self, gy):
-        y = self.outputs[0]().data
-        gy_data = gy.data
-        gx = y * gy_data
+        y = self.outputs[0]()
+        gx = y * gy
         sumdx = gx.sum(axis=self.axis, keepdims=True)
-        gx -= y * sumdx
-        return as_variable(gx)
+        return gx - y * sumdx
 
 
 def softmax(x, axis=-1):
@@ -642,16 +715,15 @@ class LogSoftmax(Function):
         self.axis = axis
 
     def forward(self, x):
+        xp = cuda.get_array_module(x)
         m = x.max(axis=self.axis, keepdims=True)
         shifted = x - m
-        log_z = np.log(np.exp(shifted).sum(axis=self.axis, keepdims=True))
+        log_z = xp.log(xp.exp(shifted).sum(axis=self.axis, keepdims=True))
         return shifted - log_z
 
     def backward(self, gy):
-        y = self.outputs[0]().data
-        gy_data = gy.data
-        gx = gy_data - np.exp(y) * gy_data.sum(axis=self.axis, keepdims=True)
-        return as_variable(gx)
+        y = self.outputs[0]()
+        return gy - exp(y) * gy.sum(axis=self.axis, keepdims=True)
 
 
 def log_softmax(x, axis=-1):
@@ -664,33 +736,37 @@ class SoftmaxCrossEntropy(Function):
         self.axis = axis
 
     def forward(self, x, t):
+        xp = cuda.get_array_module(x)
         N = x.shape[0]
         m = x.max(axis=self.axis, keepdims=True)
         shifted = x - m
-        log_z = np.log(np.exp(shifted).sum(axis=self.axis, keepdims=True))
+        log_z = xp.log(xp.exp(shifted).sum(axis=self.axis, keepdims=True))
         log_p = shifted - log_z
         t_data = t.ravel()
-        log_p = log_p[np.arange(N), t_data]
+        log_p = log_p[xp.arange(N), t_data]
         return -log_p.sum() / N
 
     def backward(self, gy):
         x, t = self.inputs
+        xp = cuda.get_array_module(x.data)
         N, CLS_NUM = x.shape
         gy_data = gy.data / N
 
         x_data = x.data
         m = x_data.max(axis=self.axis, keepdims=True)
         shifted = x_data - m
-        exp_x = np.exp(shifted)
+        exp_x = xp.exp(shifted)
         y_data = exp_x / exp_x.sum(axis=self.axis, keepdims=True)
 
         t_data = t.data.ravel()
-        t_onehot = np.eye(CLS_NUM, dtype=t_data.dtype)[t_data]
+        t_onehot = xp.eye(CLS_NUM, dtype=t_data.dtype)[t_data]
         gx = (y_data - t_onehot) * gy_data
         return as_variable(gx)
 
 
 def softmax_cross_entropy(x, t, axis=-1):
+    x = as_variable(x)
+    t = _as_operand(t, cuda.get_array_module(x.data))
     return SoftmaxCrossEntropy(axis)(x, t)
 
 
@@ -706,16 +782,17 @@ class Max(Function):
     def backward(self, gy):
         x = self.inputs[0]
         y = self.outputs[0]().data
+        xp = cuda.get_array_module(x.data)
 
         shape = tuple(utils.max_backward_shape(x, self.axis))
         gy_data = gy.data.reshape(shape)
         y_data = y.reshape(shape)
 
         cond = x.data == y_data
-        gy_b = np.broadcast_to(gy_data, cond.shape)
+        gy_b = xp.broadcast_to(gy_data, cond.shape)
 
         count = cond.sum(axis=self.axis, keepdims=True)
-        count = np.maximum(count, 1)  # 防 NaN 输入导致 0 除
+        count = xp.maximum(count, 1)  # 防 NaN 输入导致 0 除
         gx = gy_b * (cond / count)
         return as_variable(gx)
 
@@ -740,13 +817,15 @@ class Clip(Function):
         self.x_max = x_max
 
     def forward(self, x):
-        return np.clip(x, self.x_min, self.x_max)
+        xp = cuda.get_array_module(x)
+        return xp.clip(x, self.x_min, self.x_max)
 
     def backward(self, gy):
         x = self.inputs[0]
         x_data = x.data
+        xp = cuda.get_array_module(x_data)
 
-        mask = np.ones_like(x_data, dtype=bool)
+        mask = xp.ones_like(x_data, dtype=bool)
         if self.x_min is not None:
             mask &= x_data >= self.x_min
         if self.x_max is not None:
@@ -760,7 +839,7 @@ class Clip(Function):
             and np.isscalar(self.x_max)
             and self.x_min >= self.x_max
         ):
-            mask = np.zeros_like(x_data, dtype=bool)
+            mask = xp.zeros_like(x_data, dtype=bool)
 
         gx = gy.data * mask
         return as_variable(gx)
@@ -777,7 +856,7 @@ def _is_basic_indexing(slices) -> bool:
         return True
     if isinstance(slices, bool):
         return False
-    if isinstance(slices, int):
+    if isinstance(slices, (int, np.integer)):
         return True
     if isinstance(slices, tuple):
         return all(_is_basic_indexing(s) for s in slices)
@@ -805,11 +884,18 @@ class GetItemGrad(Function):
         self.in_shape = in_shape
 
     def forward(self, gy):
-        gx = np.zeros(self.in_shape, dtype=gy.dtype)
+        xp = cuda.get_array_module(gy)
+        gx = xp.zeros(self.in_shape, dtype=gy.dtype)
         if _is_basic_indexing(self.slices):
             gx[self.slices] = gy
-        else:
+        elif xp is np:
             np.add.at(gx, self.slices, gy)
+        else:
+            # CuPy 14+ implements add.at; older versions use scatter_add.
+            if hasattr(xp.add, "at"):
+                xp.add.at(gx, self.slices, gy)
+            else:
+                xp.scatter_add(gx, self.slices, gy)
         return gx
 
     def backward(self, ggx):

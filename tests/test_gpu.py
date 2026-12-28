@@ -1,0 +1,308 @@
+import copy
+import unittest
+
+import numpy as np
+
+import dezero
+from dezero import Variable, Parameter, cuda, core
+from dezero.core import Config
+from dezero.core import max as dz_max, min as dz_min, clip as dz_clip
+from dezero.layers import Linear
+from dezero.models import MLP
+from dezero.optimizers import (
+    SGD,
+    MomentumSGD,
+    AdaGrad,
+    RMSprop,
+    AdaDelta,
+    Adam,
+    AdamW,
+)
+from dezero.datasets import Spiral, DataLoader
+from dezero.transforms import Normalize, Flatten, ToPIL
+
+cp = cuda.cupy  # None when CuPy is unavailable
+
+
+def to_np(x):
+    if isinstance(x, Variable):
+        x = x.data
+    return cuda.as_numpy(x)
+
+
+@unittest.skipUnless(cuda.gpu_enable, "CuPy is not available")
+class TestCuPyAdaptation(unittest.TestCase):
+    def assert_close(self, name, a, b, rtol=1e-5, atol=1e-6):
+        na, nb = to_np(a), to_np(b)
+        np.testing.assert_allclose(
+            na, nb, rtol=rtol, atol=atol, err_msg=f"{name} mismatch"
+        )
+
+    def run_unary(self, fn, data):
+        results = []
+        for xp in (np, cp):
+            x = Variable(xp.asarray(data, dtype=xp.float64))
+            y = fn(x)
+            y.backward()
+            results.append((to_np(y.data), to_np(x.grad.data)))
+        self.assertEqual(results[0][0].shape, results[1][0].shape)
+        self.assert_close("forward", results[0][0], results[1][0])
+        self.assert_close("backward", results[0][1], results[1][1])
+
+    def run_binary(self, fn, a, b):
+        results = []
+        for xp in (np, cp):
+            xa = Variable(xp.asarray(a, dtype=xp.float64))
+            xb = Variable(xp.asarray(b, dtype=xp.float64))
+            y = fn(xa, xb)
+            y.backward()
+            results.append(
+                (to_np(y.data), to_np(xa.grad.data), to_np(xb.grad.data))
+            )
+        self.assert_close("forward", results[0][0], results[1][0])
+        self.assert_close("grad_a", results[0][1], results[1][1])
+        self.assert_close("grad_b", results[0][2], results[1][2])
+
+    def test_unary_functions(self):
+        data = np.array([[-1.5, 0.3, 2.0], [0.7, -0.2, 1.1]], dtype=np.float64)
+        positive = np.abs(data) + 0.2
+        cases = [
+            (core.exp, data),
+            (dezero.sin, data),
+            (dezero.cos, data),
+            (dezero.tanh, data),
+            (dezero.sigmoid, data),
+            (dezero.relu, data),
+            (lambda x: -x, data),
+            (lambda x: dezero.sin(x) * dezero.cos(x), data),
+            (dezero.tan, data * 0.4),
+            (dezero.softmax, data),
+            (dezero.log_softmax, data),
+            (core.log, positive),
+            (lambda x: x ** 2, positive),
+            (lambda x: 2.0 ** x, data),
+            (lambda x: x / 2.0, data),
+            (lambda x: 2.0 / (x + 3.0), data),
+            (lambda x: x - 1.0, data),
+            (lambda x: 1.0 - x, data),
+            (lambda x: 1.0 + x, data),
+            (lambda x: 3.0 * x, data),
+        ]
+        for fn, d in cases:
+            self.run_unary(fn, d)
+
+    def test_binary_broadcast_matmul_linear(self):
+        a = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+        b = np.array([[0.5], [2.0]])
+        for fn in (
+            lambda x, y: x + y,
+            lambda x, y: x - y,
+            lambda x, y: x * y,
+            lambda x, y: x / y,
+        ):
+            self.run_binary(fn, a, b)
+
+        w = np.array([[1.0, -1.0], [2.0, 0.5], [0.0, 3.0]])
+        self.run_binary(lambda x, y: dezero.matmul(x, y), a, w)
+        self.run_binary(lambda x, y: core.linear(x, y), a, w)
+
+    def test_scalar_operands_and_devices(self):
+        xg = Variable(cp.asarray([1.0, 2.0, 3.0]))
+        y = xg * 2 + 1
+        y.backward()
+        self.assert_close("scalar chain grad", xg.grad.data, [2.0, 2.0, 2.0])
+
+        const_np = np.array([1.0, 2.0, 3.0])
+        yg = xg + const_np
+        self.assertIsInstance(yg.data, cp.ndarray)
+
+        with self.assertRaises(TypeError):
+            Variable(cp.asarray([1.0])) + Variable(np.array([1.0]))
+
+        v = Variable(np.array([1.0, 2.0]))
+        self.assertIs(v.to_gpu(), v)
+        self.assertIsInstance(v.data, cp.ndarray)
+        self.assertIs(v.to_cpu(), v)
+        self.assertIsInstance(v.data, np.ndarray)
+
+        self.assertEqual(repr(Variable(None)), "Variable(None)")
+
+    def test_shape_operations(self):
+        data = np.array([[-1.5, 0.3, 2.0], [0.7, -0.2, 1.1]], dtype=np.float64)
+        self.run_unary(lambda x: x.transpose(), data)
+        self.run_unary(lambda x: x.T, data)
+        self.run_unary(lambda x: x.reshape((3, 2)), data)
+        self.run_unary(lambda x: x.sum(), data)
+        self.run_unary(lambda x: x.sum(axis=0), data)
+        self.run_unary(lambda x: x.sum(axis=1, keepdims=True), data)
+        self.run_unary(lambda x: dezero.sum_to(x, (1, 3)), data)
+
+    def test_max_min_clip(self):
+        data = np.array([[-1.5, 0.3, 2.0], [0.7, -0.2, 1.1]], dtype=np.float64)
+        for fn in (
+            lambda x: dz_max(x),
+            lambda x: dz_max(x, axis=1),
+            lambda x: dz_max(x, axis=-1),
+            lambda x: dz_max(x, axis=(0, 1)),
+            lambda x: dz_max(x, axis=-1, keepdims=True),
+            lambda x: dz_min(x, axis=1),
+            lambda x: dz_min(x, axis=-1),
+        ):
+            self.run_unary(fn, data)
+        self.run_unary(lambda x: dz_clip(x, -1.0, 1.0), data)
+        self.run_unary(lambda x: dz_clip(x, 0.0, None), data)
+
+    def test_getitem(self):
+        data = np.array([[-1.5, 0.3, 2.0], [0.7, -0.2, 1.1]], dtype=np.float64)
+        for fn in (
+            lambda x: x[0],
+            lambda x: x[:, 1],
+            lambda x: x[[0, 1, 0]],
+            lambda x: x[:, [2, 0]],
+        ):
+            self.run_unary(fn, data)
+
+        results = []
+        for xp in (np, cp):
+            x = Variable(xp.asarray(data))
+            y = x[x.data > 0]
+            y.backward()
+            results.append((to_np(y.data), to_np(x.grad.data)))
+        self.assert_close("mask forward", results[0][0], results[1][0])
+        self.assert_close("mask backward", results[0][1], results[1][1])
+
+        results = []
+        for xp in (np, cp):
+            x = Variable(xp.asarray([1.0, 2.0, 3.0, 4.0]))
+            y = x[xp.array([0, 2, 2])]
+            y.backward()
+            results.append((to_np(y.data), to_np(x.grad.data)))
+        self.assert_close("repeat index forward", results[0][0], results[1][0])
+        self.assert_close("repeat index backward", results[0][1], results[1][1])
+
+    def test_losses(self):
+        fa = np.array([[1.0, 2.0, 0.5], [-1.0, 0.3, 1.5]])
+        fb = np.array([[0.5, 1.0, 0.0], [0.2, -0.3, 0.9]])
+        results = []
+        for xp in (np, cp):
+            x0 = Variable(xp.asarray(fa))
+            x1 = Variable(xp.asarray(fb))
+            y = dezero.mean_squared_error(x0, x1)
+            y.backward()
+            results.append(
+                (to_np(y.data), to_np(x0.grad.data), to_np(x1.grad.data))
+            )
+        self.assert_close("mse forward", results[0][0], results[1][0])
+        self.assert_close("mse grad0", results[0][1], results[1][1])
+        self.assert_close("mse grad1", results[0][2], results[1][2])
+
+        t = np.array([0, 2])  # NumPy labels with CuPy logits should also work
+        results = []
+        for xp in (np, cp):
+            x = Variable(xp.asarray(fa))
+            y = dezero.softmax_cross_entropy(x, t)
+            y.backward()
+            results.append((to_np(y.data), to_np(x.grad.data)))
+        self.assert_close("ce forward", results[0][0], results[1][0])
+        self.assert_close("ce backward", results[0][1], results[1][1])
+
+    def test_layers_and_training_parity(self):
+        data = np.array([[-1.5, 0.3, 2.0], [0.7, -0.2, 1.1]], dtype=np.float64)
+        lin = Linear(3, in_size=None)
+        yg = lin(Variable(cp.asarray(data)))
+        self.assertIsInstance(lin.W.data, cp.ndarray)
+        self.assertIsInstance(lin.b.data, cp.ndarray)
+        self.assertIsInstance(yg.data, cp.ndarray)
+
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(32, 5))
+        T = rng.integers(0, 3, size=32)
+        np.random.seed(0)
+        model_cpu = MLP([8, 8, 3], activation=dezero.sigmoid)
+        _ = model_cpu(Variable(X[:1]))
+        model_gpu = copy.deepcopy(model_cpu).to_gpu()
+        self.assertTrue(
+            all(isinstance(p.data, cp.ndarray) for p in model_gpu.params())
+        )
+        self.assertTrue(
+            all(isinstance(p.data, np.ndarray) for p in model_cpu.params())
+        )
+
+        y_cpu = model_cpu(Variable(X))
+        y_gpu = model_gpu(Variable(cp.asarray(X)))
+        self.assert_close("MLP forward", y_cpu.data, y_gpu.data)
+
+        loss_cpu = dezero.softmax_cross_entropy(y_cpu, T)
+        loss_gpu = dezero.softmax_cross_entropy(y_gpu, cp.asarray(T))
+        loss_cpu.backward()
+        loss_gpu.backward()
+        self.assert_close("MLP loss", loss_cpu.data, loss_gpu.data)
+        for p, q in zip(model_cpu.params(), model_gpu.params()):
+            self.assert_close("MLP grad", p.grad.data, q.grad.data)
+
+        opt_cpu = AdamW(0.01).setup(model_cpu)
+        opt_gpu = AdamW(0.01).setup(model_gpu)
+        opt_cpu.update()
+        opt_gpu.update()
+        for p, q in zip(model_cpu.params(), model_gpu.params()):
+            self.assert_close("AdamW param", p.data, q.data)
+
+    def test_optimizer_parity(self):
+        init = np.array([[1.0, -2.0], [0.5, 3.0]], dtype=np.float64)
+        grads = [
+            np.array([[0.1, -0.2], [0.3, 0.4]]),
+            np.array([[0.2, 0.1], [-0.1, 0.2]]),
+        ]
+        for Opt in (SGD, MomentumSGD, AdaGrad, RMSprop, AdaDelta, Adam, AdamW):
+            results = []
+            for xp in (np, cp):
+                p = Parameter(xp.array(init))  # copy; optimizers update in place
+                opt = Opt()
+                for g in grads:
+                    p.grad = Variable(xp.asarray(g))
+                    opt.update_one(p)
+                results.append(to_np(p.data))
+            self.assert_close(Opt.__name__, results[0], results[1])
+
+    def test_dataloader_gpu(self):
+        ds = Spiral(train=True)
+        loader_cpu = DataLoader(ds, batch_size=32, shuffle=False, gpu=False)
+        loader_gpu = DataLoader(ds, batch_size=32, shuffle=True, gpu=True)
+        xb, tb = next(iter(loader_cpu))
+        xg, tg = next(iter(loader_gpu))
+        self.assertIsInstance(xb, np.ndarray)
+        self.assertIsInstance(tb, np.ndarray)
+        self.assertIsInstance(xg, cp.ndarray)
+        self.assertIsInstance(tg, cp.ndarray)
+
+        loader_gpu.to_cpu()
+        xb2, tb2 = next(iter(loader_gpu))
+        self.assertIsInstance(xb2, np.ndarray)
+        self.assertIsInstance(tb2, np.ndarray)
+
+    def test_transforms_and_accuracy(self):
+        arr = np.arange(24, dtype=np.float64).reshape(3, 2, 4)
+        normalize = Normalize([1.0, 2.0, 3.0], [2.0, 2.0, 2.0])
+        self.assert_close("Normalize", normalize(arr), normalize(cp.asarray(arr)))
+        self.assert_close("Flatten", Flatten()(arr), Flatten()(cp.asarray(arr)))
+
+        raw = np.random.default_rng(0).integers(0, 255, (3, 8, 8), dtype=np.uint8)
+        img = ToPIL()(cp.asarray(raw))
+        self.assertEqual(img.size, (8, 8))
+
+        y = Variable(cp.asarray([[2.0, 1.0, 0.0], [0.0, 1.0, 2.0]]))
+        t = cp.asarray([0, 2])
+        self.assert_close("accuracy", dezero.accuracy(y, t), np.array(1.0))
+
+    def test_no_backprop_restores_previous_value(self):
+        Config.enable_backprop = False
+        try:
+            with Config.no_backprop():
+                self.assertFalse(Config.enable_backprop)
+            self.assertFalse(Config.enable_backprop)
+        finally:
+            Config.enable_backprop = True
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,9 @@
-from dezero.core import Parameter, linear
 import numpy as np
 import weakref
 from collections import OrderedDict
+
+from dezero import cuda
+from dezero.core import Parameter, linear
 
 
 class Layer:
@@ -72,6 +74,18 @@ class Layer:
         for param in self.params():
             param.cleargrad()
 
+    def to_cpu(self):
+        """Move all parameters to host memory (NumPy)."""
+        for param in self.params():
+            param.to_cpu()
+        return self
+
+    def to_gpu(self):
+        """Move all parameters to GPU memory (CuPy)."""
+        for param in self.params():
+            param.to_gpu()
+        return self
+
 
 class Linear(Layer):
     def __init__(self, out_size, nobias=False, dtype=np.float64, in_size=None):
@@ -89,18 +103,25 @@ class Linear(Layer):
         else:
             self.b = Parameter(np.zeros(out_size, dtype), name="b")
 
-    def _initW(self):
+    def _initW(self, xp=np):
         I, O = self.in_size, self.out_size
         if I is None or I <= 0:
             raise ValueError("in_size must be a positive integer")
-        W_data = np.random.randn(I, O).astype(self.dtype) * np.sqrt(1 / I)
+        W_data = xp.random.randn(I, O).astype(self.dtype) * xp.sqrt(1 / I)
         self.W.data = W_data
         self.W.cleargrad()
+        # ``b`` is created on CPU in __init__; if the weights are lazily
+        # initialized on GPU, keep bias on the same device.
+        if self.b is not None and self.b.data is not None:
+            if cuda.get_array_module(self.b.data) is not xp:
+                self.b.data = xp.asarray(self.b.data)
+                self.b.cleargrad()
 
     def forward(self, x):
         if self.W.data is None:
             self.in_size = x.shape[-1]
-            self._initW()
+            xp = cuda.get_array_module(x)
+            self._initW(xp)
 
         y = linear(x, self.W, self.b)
         return y

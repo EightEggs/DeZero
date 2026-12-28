@@ -2,6 +2,7 @@ from matplotlib import pyplot as plt
 import numpy as np
 import math
 import gzip
+from dezero import cuda
 from dezero.transforms import Compose, Flatten, Normalize, ToFloat
 from dezero.utils import get_file
 
@@ -131,6 +132,10 @@ class DataLoader:
             raise ValueError(f"batch_size must be positive, got {batch_size}")
         if len(dataset) == 0:
             raise ValueError("dataset must be non-empty")
+        if gpu and not cuda.gpu_enable:
+            raise RuntimeError(
+                "CuPy is not available. Install CuPy or use gpu=False."
+            )
 
         self.dataset = dataset
         self.batch_size = batch_size
@@ -168,7 +173,8 @@ class DataLoader:
         t = np.stack([example[1] for example in batch])
 
         if self.gpu:
-            raise NotImplementedError()
+            x = cuda.as_cupy(x)
+            t = cuda.as_cupy(t)
 
         self.iteration += 1
         return x, t
@@ -178,5 +184,9 @@ class DataLoader:
         return self
 
     def to_gpu(self):
+        if not cuda.gpu_enable:
+            raise RuntimeError(
+                "CuPy is not available. Install CuPy to use GPU mode."
+            )
         self.gpu = True
         return self

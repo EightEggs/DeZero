@@ -1,3 +1,5 @@
+from dezero import cuda
+
 is_simple_core = False
 
 if is_simple_core:

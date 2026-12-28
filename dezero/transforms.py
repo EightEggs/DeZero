@@ -1,5 +1,7 @@
 import numpy as np
 from PIL import Image
+
+from dezero import cuda
 from dezero.utils import pair
 
 
@@ -71,7 +73,7 @@ class ToArray:
         self.dtype = dtype
 
     def __call__(self, img):
-        if isinstance(img, np.ndarray):
+        if isinstance(img, cuda.array_types):
             return img.astype(self.dtype, copy=False)
         if isinstance(img, Image.Image):
             arr = np.asarray(img)
@@ -94,6 +96,7 @@ class ToPIL:
     def __call__(self, array):
         if isinstance(array, Image.Image):
             return array
+        array = cuda.as_numpy(array)
         if array.ndim == 2:  # (H, W)
             data = array
         elif array.ndim == 3:  # (C, H, W)
@@ -118,8 +121,9 @@ class RandomHorizontalFlip:
             return img
         if isinstance(img, Image.Image):
             return img.transpose(Image.FLIP_LEFT_RIGHT)
-        if isinstance(img, np.ndarray):
-            return np.ascontiguousarray(img[..., ::-1])
+        if isinstance(img, cuda.array_types):
+            xp = cuda.get_array_module(img)
+            return xp.ascontiguousarray(img[..., ::-1])
         raise TypeError(f"Unsupported input type: {type(img).__name__}")
 
     def __repr__(self):
@@ -127,10 +131,10 @@ class RandomHorizontalFlip:
 
 
 # =============================================================================
-# Transforms for NumPy ndarray
+# Transforms for NumPy / CuPy ndarray
 # =============================================================================
 class Normalize:
-    """Normalize a NumPy array with mean and std.
+    """Normalize an array with mean and std.
 
     Supports scalar mean/std or per-channel (axis 0) sequences.
     """
@@ -140,17 +144,18 @@ class Normalize:
         self.std = std
 
     def __call__(self, array):
-        if not isinstance(array, np.ndarray):
+        xp = cuda.get_array_module(array)
+        if xp is np and not isinstance(array, np.ndarray):
             array = np.asarray(array)
-        mean = self._broadcast(self.mean, array)
-        std = self._broadcast(self.std, array)
+        mean = self._broadcast(self.mean, array, xp)
+        std = self._broadcast(self.std, array, xp)
         return (array - mean) / std
 
     @staticmethod
-    def _broadcast(value, array):
+    def _broadcast(value, array, xp):
         if np.isscalar(value):
             return value
-        arr = np.asarray(value, dtype=array.dtype)
+        arr = xp.asarray(value, dtype=array.dtype)
         if arr.size == 1:
             return arr.item()
         if arr.ndim == 1:
@@ -164,7 +169,8 @@ class Normalize:
 
 class Flatten:
     def __call__(self, array):
-        return np.ravel(array)
+        xp = cuda.get_array_module(array)
+        return xp.ravel(array)
 
 
 class AsType:
