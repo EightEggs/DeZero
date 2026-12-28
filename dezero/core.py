@@ -178,14 +178,15 @@ def as_variable(x) -> Variable:
     return Variable(x)
 
 
-def _as_operand(x, xp):
-    """Prepare a non-Variable operand for an operation on module ``xp``.
+def _as_operand(x, like):
+    """Prepare a non-Variable operand for an operation involving ``like``.
 
     Scalars and plain arrays are converted to the module of the other operand
     so that e.g. ``cupy_variable + 1`` works without surprising the user.
     Variables with data on a different module raise a clear error instead of
     silently copying gradients across devices.
     """
+    xp = cuda.get_array_module(like)
     if isinstance(x, Variable):
         if x.data is not None and cuda.get_array_module(x.data) is not xp:
             raise TypeError(
@@ -197,6 +198,16 @@ def _as_operand(x, xp):
     if x is None:
         return None
     if np.isscalar(x):
+        dtype = getattr(like, "dtype", None)
+        # Keep Python scalar constants in the dtype of the other operand, e.g.
+        # float32_array * 0.5 stays float32 instead of being promoted to float64.
+        if dtype is not None:
+            if np.issubdtype(dtype, np.floating):
+                return xp.asarray(x, dtype=dtype)
+            if np.issubdtype(dtype, np.integer) and isinstance(
+                x, (int, bool, np.integer)
+            ):
+                return xp.asarray(x, dtype=dtype)
         return xp.array(x)
     if isinstance(x, np.ndarray):
         return x if xp is np else xp.asarray(x)
@@ -390,7 +401,7 @@ class Add(Function):
 
 def add(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Add()(x0, x1)
 
 
@@ -423,13 +434,13 @@ class Sub(Function):
 
 def sub(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Sub()(x0, x1)
 
 
 def rsub(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Sub()(x1, x0)
 
 
@@ -453,7 +464,7 @@ class Mul(Function):
 
 def mul(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Mul()(x0, x1)
 
 
@@ -477,13 +488,13 @@ class Div(Function):
 
 def div(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Div()(x0, x1)
 
 
 def rdiv(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Div()(x1, x0)
 
 
@@ -540,13 +551,13 @@ class Pow(Function):
 
 def pow(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Pow()(x0, x1)
 
 
 def rpow(x0: Variable, x1: Variable):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return Pow()(x1, x0)
 
 
@@ -681,7 +692,7 @@ class MeanSquaredError(Function):
 
 def mean_squared_error(x0, x1):
     x0 = as_variable(x0)
-    x1 = _as_operand(x1, cuda.get_array_module(x0.data))
+    x1 = _as_operand(x1, x0)
     return MeanSquaredError()(x0, x1)
 
 
@@ -759,14 +770,16 @@ class SoftmaxCrossEntropy(Function):
         y_data = exp_x / exp_x.sum(axis=self.axis, keepdims=True)
 
         t_data = t.data.ravel()
-        t_onehot = xp.eye(CLS_NUM, dtype=t_data.dtype)[t_data]
+        # Use the logits' dtype (not the label dtype) to avoid promoting a
+        # float32 backward pass to float64 when labels are int64.
+        t_onehot = xp.eye(CLS_NUM, dtype=y_data.dtype)[t_data]
         gx = (y_data - t_onehot) * gy_data
         return as_variable(gx)
 
 
 def softmax_cross_entropy(x, t, axis=-1):
     x = as_variable(x)
-    t = _as_operand(t, cuda.get_array_module(x.data))
+    t = _as_operand(t, x)
     return SoftmaxCrossEntropy(axis)(x, t)
 
 

@@ -88,7 +88,7 @@ class Layer:
 
 
 class Linear(Layer):
-    def __init__(self, out_size, nobias=False, dtype=np.float64, in_size=None):
+    def __init__(self, out_size, nobias=False, dtype=np.float32, in_size=None):
         super().__init__()
         self.in_size = in_size
         self.out_size = out_size
@@ -107,7 +107,7 @@ class Linear(Layer):
         I, O = self.in_size, self.out_size
         if I is None or I <= 0:
             raise ValueError("in_size must be a positive integer")
-        W_data = xp.random.randn(I, O).astype(self.dtype) * xp.sqrt(1 / I)
+        W_data = (xp.random.randn(I, O) * xp.sqrt(1 / I)).astype(self.dtype)
         self.W.data = W_data
         self.W.cleargrad()
         # ``b`` is created on CPU in __init__; if the weights are lazily

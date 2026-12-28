@@ -69,7 +69,7 @@ class CenterCrop:
 class ToArray:
     """Convert PIL Image to NumPy array with layout (C, H, W)."""
 
-    def __init__(self, dtype=np.float64):
+    def __init__(self, dtype=np.float32):
         self.dtype = dtype
 
     def __call__(self, img):
@@ -174,7 +174,7 @@ class Flatten:
 
 
 class AsType:
-    def __init__(self, dtype=np.float64):
+    def __init__(self, dtype=np.float32):
         self.dtype = dtype
 
     def __call__(self, array):
