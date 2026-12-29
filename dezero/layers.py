@@ -1,9 +1,14 @@
+import os
+import tempfile
+from pathlib import Path
+
 import numpy as np
 import weakref
 from collections import OrderedDict
 
 from dezero import cuda
 from dezero.core import Parameter, linear
+from dezero.utils import CACHE_DIR
 
 
 class Layer:
@@ -86,6 +91,138 @@ class Layer:
             param.to_gpu()
         return self
 
+    def _flatten_params(self, params_dict, parent_key=""):
+        prefix = parent_key + "/" if parent_key else ""
+
+        for name, param in self.__dict__.get("_params", {}).items():
+            params_dict[prefix + name] = param
+
+        for name, module in self.__dict__.get("_modules", {}).items():
+            module._flatten_params(params_dict, prefix + name)
+
+    @staticmethod
+    def _resolve_weights_path(path):
+        """Bare file names are placed in ``dezero/.tmp``."""
+        path = Path(path)
+        if not path.is_absolute() and path.parent == Path("."):
+            path = CACHE_DIR / path.name
+        if path.suffix.lower() != ".npz":
+            path = path.with_name(path.name + ".npz")
+        return path
+
+    def save_weights(self, path="model.npz", compress=True):
+        """Save parameters to an ``.npz`` file.
+
+        Parameters are converted to NumPy arrays for saving; the model itself
+        stays on its current device (CPU/GPU). 
+
+        Args:
+            path: Output path. A bare file name is saved under
+                ``dezero/.tmp``; a path with a directory component is used
+                as-is. ``.npz`` is appended when missing.
+            compress: Use ``np.savez_compressed`` when True, otherwise
+                ``np.savez``.
+        """
+        path = self._resolve_weights_path(path)
+        params_dict = {}
+        self._flatten_params(params_dict)
+
+        uninitialized = [key for key, p in params_dict.items() if p.data is None]
+        if uninitialized:
+            raise ValueError(
+                "Cannot save uninitialized parameters: "
+                + ", ".join(uninitialized)
+                + ". Run a forward pass first."
+            )
+
+        array_dict = {
+            key: cuda.as_numpy(param.data)
+            for key, param in params_dict.items()
+        }
+        saver = np.savez_compressed if compress else np.savez
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=str(path.parent), prefix=".dezero_", suffix=".npz"
+        )
+        os.close(fd)
+        try:
+            saver(tmp_path, **array_dict)
+            os.replace(tmp_path, path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
+
+    def load_weights(self, path="model.npz", strict=True):
+        """Load parameters from an ``.npz`` file created by ``save_weights``.
+
+        Each parameter keeps its current device and dtype; parameters that are
+        still uninitialized use the device of the first initialized parameter
+        (CPU if the model has none). Gradients are cleared after loading.
+
+        Args:
+            path: Input path. A bare file name is looked up in
+                ``dezero/.tmp``. ``.npz`` may be omitted.
+            strict: If True, require the checkpoint keys to exactly match the
+                model's parameter names. If False, load matching keys and
+                ignore missing/extra keys.
+
+        Raises:
+            ValueError: If keys do not match under ``strict=True``, or if a
+                parameter shape does not match the checkpoint.
+            FileNotFoundError: If the checkpoint file does not exist.
+        """
+        path = self._resolve_weights_path(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Weights file not found: {path}")
+
+        params_dict = {}
+        self._flatten_params(params_dict)
+        with np.load(path, allow_pickle=False) as npz:
+            file_keys = set(npz.files)
+            model_keys = set(params_dict)
+            missing = sorted(model_keys - file_keys)
+            unexpected = sorted(file_keys - model_keys)
+            if strict and (missing or unexpected):
+                details = []
+                if missing:
+                    details.append("missing keys: " + ", ".join(missing))
+                if unexpected:
+                    details.append("unexpected keys: " + ", ".join(unexpected))
+                raise ValueError(
+                    "Checkpoint does not match the model (" + "; ".join(details) + ")"
+                )
+
+            default_xp = None
+            for param in params_dict.values():
+                if param.data is not None:
+                    default_xp = cuda.get_array_module(param.data)
+                    break
+
+            updates = []
+            for key in sorted(model_keys & file_keys):
+                param = params_dict[key]
+                data = npz[key]
+                if param.data is not None and data.shape != param.data.shape:
+                    raise ValueError(
+                        f"Shape mismatch for '{key}': checkpoint {data.shape}, "
+                        f"model {param.data.shape}"
+                    )
+                xp = (
+                    cuda.get_array_module(param.data)
+                    if param.data is not None
+                    else (default_xp or np)
+                )
+                dtype = param.data.dtype if param.data is not None else data.dtype
+                if xp is np:
+                    array = np.array(data, dtype=dtype, copy=True)
+                else:
+                    array = xp.asarray(data, dtype=dtype)
+                updates.append((param, array))
+
+        for param, array in updates:
+            param.data = array
+            param.cleargrad()
 
 class Linear(Layer):
     def __init__(self, out_size, nobias=False, dtype=np.float32, in_size=None):
