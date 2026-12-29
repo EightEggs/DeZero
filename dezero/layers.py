@@ -232,13 +232,12 @@ class Linear(Layer):
         self.dtype = dtype
 
         self.W = Parameter(None, name="W")
-        if self.in_size is not None:
-            self._initW()
-
         if nobias:
             self.b = None
         else:
             self.b = Parameter(np.zeros(out_size, dtype), name="b")
+        if self.in_size is not None:
+            self._initW()
 
     def _initW(self, xp=np):
         I, O = self.in_size, self.out_size

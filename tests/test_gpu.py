@@ -1,4 +1,6 @@
 import copy
+import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -19,7 +21,7 @@ from dezero.optimizers import (
     AdamW,
 )
 from dezero.datasets import Spiral, DataLoader
-from dezero.transforms import Normalize, Flatten, ToPIL
+from dezero.transforms import Normalize, Flatten, RandomHorizontalFlip, ToPIL
 
 cp = cuda.cupy  # None when CuPy is unavailable
 
@@ -90,6 +92,44 @@ class TestCuPyAdaptation(unittest.TestCase):
         ]
         for fn, d in cases:
             self.run_unary(fn, d)
+
+    def test_float32_dtype_preserved(self):
+        x = Variable(cp.asarray([1.0, 2.0, 3.0], dtype=cp.float32))
+        for y in (
+            x * 2,
+            x * 2.0,
+            x + 1,
+            x - 1.0,
+            x / 2,
+            1 - x,
+            x ** 2,
+            2.0 ** x,
+        ):
+            self.assertEqual(y.dtype, cp.float32)
+
+        size = 6
+        lin = Linear(4, in_size=3).to_gpu()
+        xg = Variable(cp.ones((size, 3), dtype=cp.float32))
+        yg = lin(xg)
+        self.assertEqual(lin.W.dtype, cp.float32)
+        self.assertEqual(lin.b.dtype, cp.float32)
+        self.assertEqual(yg.dtype, cp.float32)
+
+        labels = cp.asarray([0, 1, 2, 3, 0, 1], dtype=cp.int64)
+        loss = dezero.softmax_cross_entropy(yg, labels)
+        self.assertEqual(loss.dtype, cp.float32)
+        loss.backward()
+        for p in lin.params():
+            self.assertEqual(p.grad.data.dtype, cp.float32)
+        AdamW(0.01).setup(lin).update()
+        for p in lin.params():
+            self.assertEqual(p.data.dtype, cp.float32)
+
+        # lazy initialization on GPU keeps the configured float32 dtype
+        lazy = Linear(4).to_gpu()
+        lazy(xg)
+        self.assertEqual(lazy.W.dtype, cp.float32)
+        self.assertEqual(lazy.b.dtype, cp.float32)
 
     def test_binary_broadcast_matmul_linear(self):
         a = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
@@ -207,7 +247,7 @@ class TestCuPyAdaptation(unittest.TestCase):
         self.assert_close("ce backward", results[0][1], results[1][1])
 
     def test_layers_and_training_parity(self):
-        data = np.array([[-1.5, 0.3, 2.0], [0.7, -0.2, 1.1]], dtype=np.float64)
+        data = np.array([[-1.5, 0.3, 2.0], [0.7, -0.2, 1.1]], dtype=np.float32)
         lin = Linear(3, in_size=None)
         yg = lin(Variable(cp.asarray(data)))
         self.assertIsInstance(lin.W.data, cp.ndarray)
@@ -215,7 +255,7 @@ class TestCuPyAdaptation(unittest.TestCase):
         self.assertIsInstance(yg.data, cp.ndarray)
 
         rng = np.random.default_rng(0)
-        X = rng.normal(size=(32, 5))
+        X = rng.normal(size=(32, 5)).astype(np.float32)
         T = rng.integers(0, 3, size=32)
         np.random.seed(0)
         model_cpu = MLP([8, 8, 3], activation=dezero.sigmoid)
@@ -230,22 +270,100 @@ class TestCuPyAdaptation(unittest.TestCase):
 
         y_cpu = model_cpu(Variable(X))
         y_gpu = model_gpu(Variable(cp.asarray(X)))
-        self.assert_close("MLP forward", y_cpu.data, y_gpu.data)
+        self.assert_close("MLP forward", y_cpu.data, y_gpu.data, rtol=1e-4, atol=1e-5)
 
         loss_cpu = dezero.softmax_cross_entropy(y_cpu, T)
         loss_gpu = dezero.softmax_cross_entropy(y_gpu, cp.asarray(T))
         loss_cpu.backward()
         loss_gpu.backward()
-        self.assert_close("MLP loss", loss_cpu.data, loss_gpu.data)
+        self.assert_close("MLP loss", loss_cpu.data, loss_gpu.data, rtol=1e-4, atol=1e-5)
         for p, q in zip(model_cpu.params(), model_gpu.params()):
-            self.assert_close("MLP grad", p.grad.data, q.grad.data)
+            self.assert_close("MLP grad", p.grad.data, q.grad.data, rtol=1e-4, atol=1e-5)
 
         opt_cpu = AdamW(0.01).setup(model_cpu)
         opt_gpu = AdamW(0.01).setup(model_gpu)
         opt_cpu.update()
         opt_gpu.update()
         for p, q in zip(model_cpu.params(), model_gpu.params()):
-            self.assert_close("AdamW param", p.data, q.data)
+            self.assert_close("AdamW param", p.data, q.data, rtol=1e-4, atol=1e-5)
+
+    def test_layer_device_roundtrip(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(4, 5)).astype(np.float32)
+        model = MLP((8, 3), activation=dezero.relu)
+        ref = model(Variable(X)).data.copy()
+        self.assertIs(model.to_gpu(), model)
+        self.assertTrue(
+            all(isinstance(p.data, cp.ndarray) for p in model.params())
+        )
+        y = model(Variable(cp.asarray(X)))
+        self.assert_close("GPU forward", ref, y.data)
+
+        self.assertIs(model.to_cpu(), model)
+        self.assertTrue(
+            all(isinstance(p.data, np.ndarray) for p in model.params())
+        )
+        y2 = model(Variable(X))
+        self.assert_close("CPU forward after roundtrip", ref, y2.data)
+
+    def test_weights_save_load_gpu(self):
+        rng = np.random.default_rng(0)
+        X = rng.normal(size=(6, 5)).astype(np.float32)
+        T = np.array([0, 2, 1, 0, 2, 1], dtype=np.int32)
+
+        model = MLP((8, 3), activation=dezero.relu).to_gpu()
+        y = model(Variable(cp.asarray(X)))
+        ref = to_np(y.data)
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "gpu_weights")
+            model.save_weights(path)
+            self.assertTrue(os.path.isfile(path + ".npz"))
+            # saving must not move the GPU model to CPU
+            self.assertTrue(
+                all(isinstance(p.data, cp.ndarray) for p in model.params())
+            )
+
+            # fresh GPU model (lazy W) loads directly to GPU
+            restored = MLP((8, 3), activation=dezero.relu).to_gpu()
+            self.assertIsNone(restored.layers[0].W.data)
+            restored.load_weights(path)
+            self.assertTrue(
+                all(isinstance(p.data, cp.ndarray) for p in restored.params())
+            )
+            self.assertEqual(restored.layers[0].W.dtype, cp.float32)
+            y2 = restored(Variable(cp.asarray(X)))
+            self.assert_close("loaded GPU forward", ref, y2.data)
+
+            # loaded model is trainable on GPU
+            loss = dezero.softmax_cross_entropy(y2, cp.asarray(T))
+            loss.backward()
+            for p in restored.params():
+                self.assertIsNotNone(p.grad)
+                self.assertIsInstance(p.grad.data, cp.ndarray)
+                self.assertEqual(p.grad.data.dtype, cp.float32)
+
+            # loading the same file into a CPU model yields NumPy arrays
+            restored_cpu = MLP((8, 3), activation=dezero.relu)
+            restored_cpu.load_weights(path)
+            self.assertTrue(
+                all(isinstance(p.data, np.ndarray) for p in restored_cpu.params())
+            )
+            y3 = restored_cpu(Variable(X))
+            self.assert_close("loaded CPU forward", ref, y3.data)
+
+    def test_cuda_helpers(self):
+        arr_np = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+        arr_gpu = cuda.as_cupy(arr_np)
+        self.assertIsInstance(arr_gpu, cp.ndarray)
+        self.assertIs(cuda.get_array_module(arr_gpu), cp)
+        self.assertIs(cuda.get_array_module(Variable(arr_gpu)), cp)
+        self.assertIsInstance(cuda.as_numpy(arr_gpu), np.ndarray)
+        np.testing.assert_allclose(cuda.as_numpy(arr_gpu), arr_np)
+        self.assertIsNone(cuda.as_cupy(None))
+        self.assertIsNone(cuda.as_numpy(None))
+        self.assertIsInstance(cuda.array_types, tuple)
+        self.assertIn(cp.ndarray, cuda.array_types)
 
     def test_optimizer_parity(self):
         init = np.array([[1.0, -2.0], [0.5, 3.0]], dtype=np.float64)
@@ -267,18 +385,24 @@ class TestCuPyAdaptation(unittest.TestCase):
     def test_dataloader_gpu(self):
         ds = Spiral(train=True)
         loader_cpu = DataLoader(ds, batch_size=32, shuffle=False, gpu=False)
-        loader_gpu = DataLoader(ds, batch_size=32, shuffle=True, gpu=True)
+        loader_gpu = DataLoader(ds, batch_size=32, shuffle=False, gpu=True)
         xb, tb = next(iter(loader_cpu))
         xg, tg = next(iter(loader_gpu))
         self.assertIsInstance(xb, np.ndarray)
         self.assertIsInstance(tb, np.ndarray)
         self.assertIsInstance(xg, cp.ndarray)
         self.assertIsInstance(tg, cp.ndarray)
+        self.assert_close("DataLoader x", xb, xg)
+        self.assert_close("DataLoader t", tb, tg)
 
-        loader_gpu.to_cpu()
+        self.assertIs(loader_gpu.to_cpu(), loader_gpu)
         xb2, tb2 = next(iter(loader_gpu))
         self.assertIsInstance(xb2, np.ndarray)
         self.assertIsInstance(tb2, np.ndarray)
+        self.assert_close("DataLoader to_cpu x", xb, xb2)
+        self.assertIs(loader_gpu.to_gpu(), loader_gpu)
+        xg2, _ = next(iter(loader_gpu))
+        self.assertIsInstance(xg2, cp.ndarray)
 
     def test_transforms_and_accuracy(self):
         arr = np.arange(24, dtype=np.float64).reshape(3, 2, 4)
@@ -289,6 +413,9 @@ class TestCuPyAdaptation(unittest.TestCase):
         raw = np.random.default_rng(0).integers(0, 255, (3, 8, 8), dtype=np.uint8)
         img = ToPIL()(cp.asarray(raw))
         self.assertEqual(img.size, (8, 8))
+        flipped = RandomHorizontalFlip(p=1.0)(cp.asarray(raw))
+        self.assertIsInstance(flipped, cp.ndarray)
+        np.testing.assert_array_equal(to_np(flipped), raw[..., ::-1])
 
         y = Variable(cp.asarray([[2.0, 1.0, 0.0], [0.0, 1.0, 2.0]]))
         t = cp.asarray([0, 2])
