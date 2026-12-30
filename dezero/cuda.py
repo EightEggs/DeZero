@@ -6,11 +6,8 @@ The backend is selected once at import time:
 - In ``"auto"`` mode, CuPy is preferred (NVIDIA CUDA / AMD ROCm). If CuPy is
   unavailable, DeZero falls back to ``dpnp`` + ``dpctl`` when a real SYCL GPU
   device is present.
-
-The public API keeps full backward compatibility with the original CuPy-only
-module (``gpu_enable``, ``cupy``, ``array_types``, ``get_array_module``,
-``as_numpy``, ``as_cupy``) while exposing backend-neutral helpers for
-queue-safe array creation and scatter-add.
+- Explicitly requesting a backend that is unavailable raises an error instead
+  of silently falling back to CPU.
 """
 
 import os
@@ -72,10 +69,17 @@ def _init_backend():
     if requested in ("none", "cpu"):
         return
     if requested == "cupy":
-        _try_init_cupy()
+        if not _try_init_cupy():
+            raise ImportError(
+                "DEZERO_GPU_BACKEND='cupy' was requested, but CuPy is not available."
+            )
         return
     if requested == "dpnp":
-        _try_init_dpnp()
+        if not _try_init_dpnp():
+            raise RuntimeError(
+                "DEZERO_GPU_BACKEND='dpnp' was requested, but dpnp/dpctl "
+                "with a SYCL GPU device is not available."
+            )
         return
     # auto
     if not _try_init_cupy():
@@ -115,6 +119,29 @@ def is_gpu_array(x):
     if not gpu_enable or x is None:
         return False
     return isinstance(x, cupy.ndarray)
+
+
+def same_device(a, b):
+    """Return True if ``a`` and ``b`` live on the same module/device/queue."""
+    a = _unwrap_variable(a)
+    b = _unwrap_variable(b)
+    if a is None or b is None:
+        return a is None and b is None
+    if get_array_module(a) is not get_array_module(b):
+        return False
+    if (
+        backend == "dpnp"
+        and isinstance(a, _dpnp.ndarray)
+        and isinstance(b, _dpnp.ndarray)
+    ):
+        return a.sycl_queue == b.sycl_queue
+    if (
+        backend == "cupy"
+        and isinstance(a, cupy.ndarray)
+        and isinstance(b, cupy.ndarray)
+    ):
+        return a.device.id == b.device.id
+    return True
 
 
 def device_name(x=None):

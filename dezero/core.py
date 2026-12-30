@@ -188,9 +188,9 @@ def _as_operand(x, like):
     """
     xp = cuda.get_array_module(like)
     if isinstance(x, Variable):
-        if x.data is not None and cuda.get_array_module(x.data) is not xp:
+        if x.data is not None and not cuda.same_device(x.data, like):
             raise TypeError(
-                "Cannot mix NumPy and GPU Variables in one operation. "
+                "Cannot mix Variables on different devices/queues in one operation. "
                 "Move them to the same device first with `to_cpu()` or "
                 "`to_gpu()`."
             )
@@ -201,21 +201,16 @@ def _as_operand(x, like):
         dtype = getattr(like, "dtype", None)
         # Keep Python scalar constants in the dtype of the other operand, e.g.
         # float32_array * 0.5 stays float32 instead of being promoted to float64.
-        if dtype is not None:
-            if np.issubdtype(dtype, np.floating):
-                return (
-                    xp.asarray(x, dtype=dtype)
-                    if xp is np
-                    else cuda.as_gpu(x, dtype=dtype, like=like)
-                )
-            if np.issubdtype(dtype, np.integer) and isinstance(
-                x, (int, bool, np.integer)
-            ):
-                return (
-                    xp.asarray(x, dtype=dtype)
-                    if xp is np
-                    else cuda.as_gpu(x, dtype=dtype, like=like)
-                )
+        if dtype is not None and (
+            np.issubdtype(dtype, np.floating)
+            or (
+                np.issubdtype(dtype, np.integer)
+                and isinstance(x, (int, bool, np.integer))
+            )
+        ):
+            if xp is np:
+                return xp.asarray(x, dtype=dtype)
+            return cuda.as_gpu(x, dtype=dtype, like=like)
         return xp.array(x) if xp is np else cuda.as_gpu(x, like=like)
     if isinstance(x, np.ndarray):
         return x if xp is np else cuda.as_gpu(x, like=like)
@@ -241,10 +236,10 @@ class Function:
         inputs = [as_variable(x) for x in inputs]
         xs = [x.data for x in inputs]
 
-        modules = {cuda.get_array_module(x) for x in xs if x is not None}
-        if len(modules) > 1:
+        non_none = [x for x in xs if x is not None]
+        if non_none and any(not cuda.same_device(x, non_none[0]) for x in non_none[1:]):
             raise TypeError(
-                "Cannot mix NumPy and GPU arrays in one operation. "
+                "Cannot mix arrays on different devices/queues in one operation. "
                 "Move all inputs to the same device first."
             )
 
@@ -683,6 +678,7 @@ class ReLU(Function):
 
 def relu(x):
     return ReLU()(x)
+
 
 class MeanSquaredError(Function):
     def forward(self, x0, x1):

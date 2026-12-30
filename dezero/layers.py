@@ -8,7 +8,7 @@ import weakref
 from collections import OrderedDict
 
 from dezero import cuda
-from dezero.core import Parameter, as_variable, linear
+from dezero.core import Parameter, linear
 from dezero.utils import CACHE_DIR
 
 
@@ -59,7 +59,6 @@ class Layer:
         )
 
     def __call__(self, *inputs):
-        inputs = [as_variable(x) for x in inputs]
         outputs = self.forward(*inputs)
         if not isinstance(outputs, tuple):
             outputs = (outputs,)
@@ -88,7 +87,7 @@ class Layer:
         return self
 
     def to_gpu(self):
-        """Move all parameters to GPU memory (CuPy)."""
+        """Move all parameters to GPU memory (active GPU backend)."""
         for param in self.params():
             param.to_gpu()
         return self
@@ -116,7 +115,7 @@ class Layer:
         """Save parameters to an ``.npz`` file.
 
         Parameters are converted to NumPy arrays for saving; the model itself
-        stays on its current device (CPU/GPU). 
+        stays on its current device (CPU/GPU).
 
         Args:
             path: Output path. A bare file name is saved under
@@ -138,8 +137,7 @@ class Layer:
             )
 
         array_dict = {
-            key: cuda.as_numpy(param.data)
-            for key, param in params_dict.items()
+            key: cuda.as_numpy(param.data) for key, param in params_dict.items()
         }
         saver = np.savez_compressed if compress else np.savez
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -196,9 +194,11 @@ class Layer:
                 )
 
             default_xp = None
+            default_like = None
             for param in params_dict.values():
                 if param.data is not None:
                     default_xp = cuda.get_array_module(param.data)
+                    default_like = param.data
                     break
 
             updates = []
@@ -219,12 +219,14 @@ class Layer:
                 if xp is np:
                     array = np.array(data, dtype=dtype, copy=True)
                 else:
-                    array = cuda.as_gpu(data, dtype=dtype)
+                    like = param.data if param.data is not None else default_like
+                    array = cuda.as_gpu(data, dtype=dtype, like=like)
                 updates.append((param, array))
 
         for param, array in updates:
             param.data = array
             param.cleargrad()
+
 
 class Linear(Layer):
     def __init__(self, out_size, nobias=False, dtype=np.float32, in_size=None):
@@ -248,17 +250,17 @@ class Linear(Layer):
         if xp is np:
             W_data = (np.random.randn(I, O) * math.sqrt(1 / I)).astype(self.dtype)
         else:
-            W_data = (cuda.randn(I, O, like=like) * math.sqrt(1 / I)).astype(
-                self.dtype
-            )
+            W_data = (cuda.randn(I, O, like=like) * math.sqrt(1 / I)).astype(self.dtype)
         self.W.data = W_data
         self.W.cleargrad()
-        # ``b`` is created on CPU in __init__; if the weights are lazily
-        # initialized on GPU, keep bias on the same device.
+        # ``b`` is created on CPU in __init__; when the weights are lazily
+        # initialized, keep bias on the same device/queue as the weights.
         if self.b is not None and self.b.data is not None:
-            if cuda.get_array_module(self.b.data) is not xp:
+            if xp is np:
+                self.b.data = cuda.as_numpy(self.b.data)
+            else:
                 self.b.data = cuda.as_gpu(self.b.data, like=self.W.data)
-                self.b.cleargrad()
+            self.b.cleargrad()
 
     def forward(self, x):
         if self.W.data is None:

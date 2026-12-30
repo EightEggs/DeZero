@@ -26,7 +26,7 @@ from dezero.optimizers import (
 from dezero.datasets import Spiral, DataLoader
 from dezero.transforms import Normalize, Flatten, RandomHorizontalFlip, ToPIL
 
-cp = cuda.cupy  # None when CuPy is unavailable
+cp = cuda.cupy  # active GPU array module (CuPy or dpnp); None when unavailable
 
 
 def to_np(x):
@@ -35,8 +35,8 @@ def to_np(x):
     return cuda.as_numpy(x)
 
 
-@unittest.skipUnless(cuda.gpu_enable, "CuPy is not available")
-class TestCuPyAdaptation(unittest.TestCase):
+@unittest.skipUnless(cuda.gpu_enable, "No GPU backend is available")
+class TestGpuAdaptation(unittest.TestCase):
     def assert_close(self, name, a, b, rtol=1e-5, atol=1e-6):
         na, nb = to_np(a), to_np(b)
         np.testing.assert_allclose(
@@ -315,6 +315,23 @@ class TestCuPyAdaptation(unittest.TestCase):
         y2 = model(Variable(X))
         self.assert_close("CPU forward after roundtrip", ref, y2.data)
 
+    def test_lazy_linear_bias_follows_input_device(self):
+        X = np.ones((2, 3), dtype=np.float32)
+
+        # GPU model with lazy W, called with a CPU input -> everything moves to CPU
+        lin_cpu = Linear(4).to_gpu()
+        lin_cpu(Variable(X))
+        self.assertTrue(
+            all(isinstance(p.data, np.ndarray) for p in lin_cpu.params())
+        )
+
+        # CPU model with lazy W, called with a GPU input -> everything moves to GPU
+        lin_gpu = Linear(4)
+        lin_gpu(Variable(cp.asarray(X)))
+        self.assertTrue(
+            all(isinstance(p.data, cp.ndarray) for p in lin_gpu.params())
+        )
+
     def test_weights_save_load_gpu(self):
         rng = np.random.default_rng(0)
         X = rng.normal(size=(6, 5)).astype(np.float32)
@@ -450,6 +467,8 @@ class TestCuPyAdaptation(unittest.TestCase):
         self.assertFalse(cuda.is_gpu_array(arr_np))
         self.assertFalse(cuda.is_gpu_array(None))
         self.assertIs(cuda.as_gpu(arr_gpu), arr_gpu)
+        self.assertTrue(cuda.same_device(arr_gpu, arr_gpu))
+        self.assertFalse(cuda.same_device(arr_gpu, arr_np))
 
         target = cuda.zeros((4,), dtype=np.float32, like=arr_gpu)
         indices = cuda.as_gpu(np.array([0, 2, 2, 0], dtype=np.int64), like=arr_gpu)
@@ -503,6 +522,19 @@ class TestCuPyAdaptation(unittest.TestCase):
         other = cp.asarray([1.0, 2.0], dtype=cp.float32, sycl_queue=q2)
         moved = cuda.as_gpu(other, like=xg_raw)
         self.assertEqual(moved.sycl_queue, q)
+
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "dpnp_weights")
+            model.save_weights(path)
+            restored = MLP((6, 3), activation=dezero.relu).to_gpu()
+            restored(Variable(xg_raw))  # lazy W on q; bias must follow q
+            for p in restored.params():
+                self.assertEqual(p.data.sycl_queue, q)
+            restored.load_weights(path)
+            for p in restored.params():
+                self.assertEqual(p.data.sycl_queue, q)
+            y_restored = restored(Variable(xg_raw))
+            self.assertEqual(y_restored.data.sycl_queue, q)
 
 
 class TestBackendSelection(unittest.TestCase):

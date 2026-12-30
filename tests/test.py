@@ -312,6 +312,15 @@ class TestLayersAndWeights(unittest.TestCase):
         self.assertEqual(lin.W.shape, (4, 5))
         self.assertEqual(y.shape, (6, 5))
 
+    def test_layer_accepts_raw_numpy_input(self):
+        model = self.make_model()
+        y_var = model(Variable(self.X))
+        y_raw = model(self.X)
+        self.assertIsInstance(y_raw, Variable)
+        np.testing.assert_allclose(
+            y_raw.data, y_var.data, rtol=1e-5, atol=1e-6
+        )
+
     def test_mlp_forward_and_parameter_names(self):
         model = self.make_model()
         y = model(Variable(self.X))
