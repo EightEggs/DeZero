@@ -134,7 +134,8 @@ class DataLoader:
             raise ValueError("dataset must be non-empty")
         if gpu and not cuda.gpu_enable:
             raise RuntimeError(
-                "CuPy is not available. Install CuPy or use gpu=False."
+                "No GPU backend is available. Install CuPy or dpnp/dpctl, "
+                "or use gpu=False."
             )
 
         self.dataset = dataset
@@ -173,8 +174,8 @@ class DataLoader:
         t = np.stack([example[1] for example in batch])
 
         if self.gpu:
-            x = cuda.as_cupy(x)
-            t = cuda.as_cupy(t)
+            x = cuda.as_gpu(x)
+            t = cuda.as_gpu(t)
 
         self.iteration += 1
         return x, t
@@ -186,7 +187,8 @@ class DataLoader:
     def to_gpu(self):
         if not cuda.gpu_enable:
             raise RuntimeError(
-                "CuPy is not available. Install CuPy to use GPU mode."
+                "No GPU backend is available. Install CuPy or dpnp/dpctl "
+                "to use GPU mode."
             )
         self.gpu = True
         return self

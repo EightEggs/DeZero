@@ -155,7 +155,11 @@ class Normalize:
     def _broadcast(value, array, xp):
         if np.isscalar(value):
             return value
-        arr = xp.asarray(value, dtype=array.dtype)
+        arr = (
+            xp.asarray(value, dtype=array.dtype)
+            if xp is np
+            else cuda.as_gpu(value, dtype=array.dtype, like=array)
+        )
         if arr.size == 1:
             return arr.item()
         if arr.ndim == 1:

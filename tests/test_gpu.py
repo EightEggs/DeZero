@@ -1,7 +1,10 @@
 import copy
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -254,6 +257,12 @@ class TestCuPyAdaptation(unittest.TestCase):
         self.assertIsInstance(lin.b.data, cp.ndarray)
         self.assertIsInstance(yg.data, cp.ndarray)
 
+        # Raw (unwrapped) GPU array input must also lazily initialize on GPU
+        mlp_raw = MLP((4, 3), activation=dezero.relu).to_gpu()
+        y_raw = mlp_raw(cp.asarray(data))
+        self.assertIsInstance(y_raw.data, cp.ndarray)
+        self.assertTrue(all(isinstance(p.data, cp.ndarray) for p in mlp_raw.params()))
+
         rng = np.random.default_rng(0)
         X = rng.normal(size=(32, 5)).astype(np.float32)
         T = rng.integers(0, 3, size=32)
@@ -429,6 +438,128 @@ class TestCuPyAdaptation(unittest.TestCase):
             self.assertFalse(Config.enable_backprop)
         finally:
             Config.enable_backprop = True
+
+    def test_backend_helpers_and_scatter_add(self):
+        self.assertIn(cuda.backend, ("cupy", "dpnp"))
+        self.assertIsInstance(cuda.device_name(), str)
+        self.assertNotEqual(cuda.device_name(), "cpu")
+
+        arr_np = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+        arr_gpu = cuda.as_gpu(arr_np)
+        self.assertTrue(cuda.is_gpu_array(arr_gpu))
+        self.assertFalse(cuda.is_gpu_array(arr_np))
+        self.assertFalse(cuda.is_gpu_array(None))
+        self.assertIs(cuda.as_gpu(arr_gpu), arr_gpu)
+
+        target = cuda.zeros((4,), dtype=np.float32, like=arr_gpu)
+        indices = cuda.as_gpu(np.array([0, 2, 2, 0], dtype=np.int64), like=arr_gpu)
+        values = cuda.as_gpu(np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32), like=arr_gpu)
+        cuda.scatter_add(target, indices, values)
+        np.testing.assert_allclose(cuda.as_numpy(target), [5.0, 0.0, 5.0, 0.0])
+
+        eye = cuda.eye(3, dtype=np.float32, like=arr_gpu)
+        self.assertEqual(eye.dtype, np.float32)
+        np.testing.assert_allclose(cuda.as_numpy(eye), np.eye(3, dtype=np.float32))
+
+        rng_arr = cuda.randn(2, 3, like=arr_gpu)
+        self.assertEqual(rng_arr.shape, (2, 3))
+        self.assertTrue(cuda.is_gpu_array(rng_arr))
+
+    @unittest.skipUnless(cuda.backend == "dpnp", "dpnp backend only")
+    def test_dpnp_custom_sycl_queue_parity(self):
+        import dpctl
+
+        q = dpctl.SyclQueue(dpctl.select_gpu_device())
+        X = np.random.default_rng(0).normal(size=(8, 4)).astype(np.float32)
+        T = np.array([0, 1, 2, 0, 1, 2, 1, 0], dtype=np.int64)
+        xg_raw = cp.asarray(X, sycl_queue=q)
+
+        xn = Normalize([0.0] * 8, [1.0] * 8)(xg_raw)
+        self.assertEqual(xn.sycl_queue, q)
+
+        model = MLP((6, 3), activation=dezero.relu)
+        y = model(Variable(xg_raw))
+        self.assertEqual(y.data.sycl_queue, q)
+        for p in model.params():
+            self.assertEqual(p.data.sycl_queue, q)
+
+        loss = dezero.softmax_cross_entropy(y, T)
+        self.assertEqual(loss.data.sycl_queue, q)
+        loss.backward()
+        for p in model.params():
+            self.assertEqual(p.grad.data.sycl_queue, q)
+
+        AdamW(0.01).setup(model).update()
+        for p in model.params():
+            self.assertEqual(p.data.sycl_queue, q)
+
+        xv = Variable(cp.asarray([1.0, 2.0, 3.0, 4.0], dtype=cp.float32, sycl_queue=q))
+        yv = xv[cp.asarray([0, 2, 2], sycl_queue=q)]
+        yv.backward()
+        self.assertEqual(xv.grad.data.sycl_queue, q)
+        np.testing.assert_allclose(cuda.as_numpy(xv.grad.data), [1.0, 0.0, 2.0, 0.0])
+
+        q2 = dpctl.SyclQueue(dpctl.select_gpu_device())
+        other = cp.asarray([1.0, 2.0], dtype=cp.float32, sycl_queue=q2)
+        moved = cuda.as_gpu(other, like=xg_raw)
+        self.assertEqual(moved.sycl_queue, q)
+
+
+class TestBackendSelection(unittest.TestCase):
+    def _run_probe(self, backend_env, extra_env=None):
+        env = os.environ.copy()
+        env["DEZERO_GPU_BACKEND"] = backend_env
+        if extra_env:
+            env.update(extra_env)
+        code = (
+            "from dezero import cuda; "
+            "print(f'{cuda.backend}|{cuda.gpu_enable}|{cuda.cupy is not None}')"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_disable_gpu_via_env(self):
+        for val in ("none", "cpu"):
+            proc = self._run_probe(val)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "None|False|False")
+
+    def test_invalid_backend_env_raises(self):
+        proc = self._run_probe("invalid_backend")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("DEZERO_GPU_BACKEND", proc.stderr)
+
+    def test_cupy_scatter_add_dispatch(self):
+        fake_cp = mock.MagicMock()
+        fake_cp.ndarray = type("FakeCuPyArray", (), {})
+        target = fake_cp.ndarray()
+
+        with (
+            mock.patch.object(cuda, "backend", "cupy"),
+            mock.patch.object(cuda, "gpu_enable", True),
+            mock.patch.object(cuda, "cupy", fake_cp),
+            mock.patch.object(cuda, "get_array_module", return_value=fake_cp),
+        ):
+            # CuPy 14+ path: uses xp.add.at
+            cuda.scatter_add(target, [0, 1], [1.0, 2.0])
+            fake_cp.add.at.assert_called_once_with(target, [0, 1], [1.0, 2.0])
+            fake_cp.scatter_add.assert_not_called()
+
+            # Older CuPy path: falls back to xp.scatter_add
+            del fake_cp.add.at
+            cuda.scatter_add(target, [0, 1], [1.0, 2.0])
+            fake_cp.scatter_add.assert_called_once_with(target, [0, 1], [1.0, 2.0])
+
+    @unittest.skipUnless(cuda.backend == "dpnp", "dpnp backend only")
+    def test_dpnp_cpu_only_selector_disables_gpu(self):
+        proc = self._run_probe("dpnp", extra_env={"ONEAPI_DEVICE_SELECTOR": "opencl:cpu"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "None|False|False")
 
 
 if __name__ == "__main__":
