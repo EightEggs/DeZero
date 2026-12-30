@@ -36,4 +36,4 @@ else:
 from dezero.utils import plot_dot_graph, accuracy
 
 setup_variable()
-__version__ = "0.0.1"
+__version__ = "0.0.2"
