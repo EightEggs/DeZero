@@ -6,7 +6,7 @@ if "__file__" in globals():
 import numpy as np
 import matplotlib.pyplot as plt
 from dezero.datasets import MNIST, DataLoader
-from dezero import MLP, AdamW, softmax_cross_entropy, Config, accuracy, relu
+from dezero import MLP, AdamW, softmax_cross_entropy, Config, accuracy, relu, cuda
 from dezero.utils import CACHE_DIR
 
 np.random.seed(0)
@@ -142,7 +142,7 @@ with Config.no_backprop():
     x_batch, t_batch = next(iter(test_loader))
     y_pred = restored_model(x_batch).data.argmax(axis=1)
 
-x_display = x_batch.reshape(-1, 28, 28).get()
+x_display = cuda.as_numpy(x_batch.reshape(-1, 28, 28))
 
 fig2, axes = plt.subplots(4, 5, figsize=(12, 8))
 for i, ax in enumerate(axes.ravel()):

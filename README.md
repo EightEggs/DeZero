@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](https://www.python.org/)
 [![NumPy 2.x](https://img.shields.io/badge/NumPy-2.x-013243.svg)](https://numpy.org/)
-[![CuPy Optional](https://img.shields.io/badge/GPU-CuPy%20Optional-orange.svg)](https://cupy.dev/)
+[![CuPy / dpnp Optional](https://img.shields.io/badge/GPU-CuPy%20%7C%20dpnp-orange.svg)](https://cupy.dev/)
 
 <p>
   <a href="#quick-start"><strong>快速开始</strong></a> &nbsp;·&nbsp;
@@ -51,7 +51,7 @@
 ## 特性亮点
 
 - **Define-by-run 自动微分** — `Variable`、`Parameter` 与 `Function` 在每次前向计算时动态构建计算图，支持反向传播、梯度累加和 `create_graph` 高阶求导。
-- **CPU / GPU 自适应** — 默认使用 NumPy 与 CPU，无需任何额外配置；安装 CuPy 后可按需将模型、变量与数据切换到 GPU。`Variable`、`Layer`、`DataLoader` 均提供 `to_gpu()` / `to_cpu()`，数值运算通过 `cuda.get_array_module` 自动选择 NumPy 或 CuPy。
+- **CPU / GPU 自适应** — 默认使用 NumPy 与 CPU，无需任何额外配置；安装 CuPy（NVIDIA CUDA / AMD ROCm）或 Intel `dpnp` + `dpctl`（Intel Arc / SYCL GPU）后可按需将模型、变量与数据切换到 GPU。`Variable`、`Layer`、`DataLoader` 均提供 `to_gpu()` / `to_cpu()`，数值运算通过 `cuda.get_array_module` 自动选择 NumPy 或对应 GPU 数组后端。
 - **统一的数据类型管理** — 默认 `float32`；标量常量、权重初始化、交叉熵 one-hot 等都会保持输入数组的 dtype。
 - **紧凑而完整的训练栈** — 内置 `Linear`、`MLP`、`relu`、`sigmoid`、`tanh`、`softmax`、`log_softmax`、`mean_squared_error`、`softmax_cross_entropy`、`max/min/clip`、切片与广播等常用运算。
 - **多种优化器** — `SGD`、`MomentumSGD`、`AdaGrad`、`RMSprop`、`AdaDelta`、`Adam`、`AdamW`，支持参数分组之外的 hook 机制（如梯度裁剪、权重衰减）。
@@ -151,10 +151,13 @@ loss = softmax_cross_entropy(y, t_batch)
 loss.backward()
 ```
 
-- `cuda.gpu_enable` 只表示 CuPy 是否可以导入，不会自动迁移数据；
-- 输入与模型参数需要位于同一设备，混用 NumPy 与 CuPy 的 `Variable` 会抛出明确的 `TypeError`；
+- `cuda.gpu_enable` 只表示已检测到可用 GPU 后端（可通过 `cuda.backend` 查看是 `"cupy"`、`"dpnp"` 还是 `None`，通过 `cuda.device_name()` 查看设备名），不会自动迁移数据；
+- 可通过环境变量 `DEZERO_GPU_BACKEND` 控制后端选择：`auto`（默认，优先 CuPy，其次 `dpnp`）、`cupy`、`dpnp`、`none`/`cpu`；
+- 输入与模型参数需要位于同一设备，混用 NumPy 与 GPU `Variable` 会抛出明确的 `TypeError`；
 - 使用完成后可通过 `model.to_cpu()`、`variable.to_cpu()`、`loader.to_cpu()` 或 `cuda.as_numpy(...)` 回到 CPU；
-- CuPy 版本必须与平台和 GPU 架构匹配。本项目在 Windows + AMD RX 9070 XT（gfx1201）+ ROCm 10.2 预览环境下验证过 GPU 路径，Linux/NVIDIA 请安装对应的 `cupy-cuda-*` 或 `cupy-rocm-*` 包。
+- GPU 后端需与硬件平台匹配：
+  - **NVIDIA CUDA / AMD ROCm**：安装对应版本的 CuPy（本项目在 Windows + AMD RX 9070 XT（gfx1201）+ ROCm 10.2 预览环境下验证过 CuPy 路径）；
+  - **Intel Arc / SYCL**：`pip install dpnp dpctl`（本项目在 Windows 11 + Intel Arc B580 + `dpnp 0.21.0` / `dpctl 0.23.0` Level Zero 环境下验证过完整测试集与 MNIST 训练）。只有存在真实 SYCL GPU 设备时 `gpu_enable` 才会置为 `True`。
 
 ---
 

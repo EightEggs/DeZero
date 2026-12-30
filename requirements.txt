@@ -20,10 +20,15 @@ tqdm>=4.66
 #                           # the Graphviz "dot" executable on PATH.
 
 # ----------------------------------------------------------------------------
-# Optional: GPU acceleration (CuPy)
+# Optional: GPU acceleration (CuPy for CUDA/ROCm, or dpnp/dpctl for Intel GPU)
 # Install only the variant matching your platform and GPU runtime.
-# Only tested on AMD RX 9070XT.
+# Tested on:
+#   - AMD RX 9070XT (CuPy / ROCm)
+#   - Intel Arc B580 (dpnp / dpctl / Level Zero)
 # ----------------------------------------------------------------------------
-# pip command example:
+# AMD ROCm example:
 # pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "rocm[libraries,device-gfx1201,devel]==10.2.0"
+#
+# Intel Arc (SYCL / oneAPI) example:
+# pip install dpnp dpctl
 

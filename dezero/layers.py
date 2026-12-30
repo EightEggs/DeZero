@@ -1,3 +1,4 @@
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -7,7 +8,7 @@ import weakref
 from collections import OrderedDict
 
 from dezero import cuda
-from dezero.core import Parameter, linear
+from dezero.core import Parameter, as_variable, linear
 from dezero.utils import CACHE_DIR
 
 
@@ -58,6 +59,7 @@ class Layer:
         )
 
     def __call__(self, *inputs):
+        inputs = [as_variable(x) for x in inputs]
         outputs = self.forward(*inputs)
         if not isinstance(outputs, tuple):
             outputs = (outputs,)
@@ -217,7 +219,7 @@ class Layer:
                 if xp is np:
                     array = np.array(data, dtype=dtype, copy=True)
                 else:
-                    array = xp.asarray(data, dtype=dtype)
+                    array = cuda.as_gpu(data, dtype=dtype)
                 updates.append((param, array))
 
         for param, array in updates:
@@ -239,25 +241,30 @@ class Linear(Layer):
         if self.in_size is not None:
             self._initW()
 
-    def _initW(self, xp=np):
+    def _initW(self, xp=np, like=None):
         I, O = self.in_size, self.out_size
         if I is None or I <= 0:
             raise ValueError("in_size must be a positive integer")
-        W_data = (xp.random.randn(I, O) * xp.sqrt(1 / I)).astype(self.dtype)
+        if xp is np:
+            W_data = (np.random.randn(I, O) * math.sqrt(1 / I)).astype(self.dtype)
+        else:
+            W_data = (cuda.randn(I, O, like=like) * math.sqrt(1 / I)).astype(
+                self.dtype
+            )
         self.W.data = W_data
         self.W.cleargrad()
         # ``b`` is created on CPU in __init__; if the weights are lazily
         # initialized on GPU, keep bias on the same device.
         if self.b is not None and self.b.data is not None:
             if cuda.get_array_module(self.b.data) is not xp:
-                self.b.data = xp.asarray(self.b.data)
+                self.b.data = cuda.as_gpu(self.b.data, like=self.W.data)
                 self.b.cleargrad()
 
     def forward(self, x):
         if self.W.data is None:
             self.in_size = x.shape[-1]
             xp = cuda.get_array_module(x)
-            self._initW(xp)
+            self._initW(xp, like=x)
 
         y = linear(x, self.W, self.b)
         return y

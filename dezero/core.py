@@ -33,7 +33,7 @@ class Variable:
             else:
                 raise TypeError(
                     "Invalid type for data: "
-                    f"{type(data).__name__}. Expected a NumPy/CuPy array, "
+                    f"{type(data).__name__}. Expected a NumPy/GPU array, "
                     "a number, or None."
                 )
         self.data = data
@@ -102,9 +102,9 @@ class Variable:
         return self
 
     def to_gpu(self):
-        """Move ``self.data`` to GPU memory (CuPy)."""
+        """Move ``self.data`` to GPU memory (active GPU backend)."""
         if self.data is not None:
-            self.data = cuda.as_cupy(self.data)
+            self.data = cuda.as_gpu(self.data)
         return self
 
     def set_creator(self, func: "Function"):
@@ -190,7 +190,7 @@ def _as_operand(x, like):
     if isinstance(x, Variable):
         if x.data is not None and cuda.get_array_module(x.data) is not xp:
             raise TypeError(
-                "Cannot mix NumPy and CuPy Variables in one operation. "
+                "Cannot mix NumPy and GPU Variables in one operation. "
                 "Move them to the same device first with `to_cpu()` or "
                 "`to_gpu()`."
             )
@@ -203,15 +203,23 @@ def _as_operand(x, like):
         # float32_array * 0.5 stays float32 instead of being promoted to float64.
         if dtype is not None:
             if np.issubdtype(dtype, np.floating):
-                return xp.asarray(x, dtype=dtype)
+                return (
+                    xp.asarray(x, dtype=dtype)
+                    if xp is np
+                    else cuda.as_gpu(x, dtype=dtype, like=like)
+                )
             if np.issubdtype(dtype, np.integer) and isinstance(
                 x, (int, bool, np.integer)
             ):
-                return xp.asarray(x, dtype=dtype)
-        return xp.array(x)
+                return (
+                    xp.asarray(x, dtype=dtype)
+                    if xp is np
+                    else cuda.as_gpu(x, dtype=dtype, like=like)
+                )
+        return xp.array(x) if xp is np else cuda.as_gpu(x, like=like)
     if isinstance(x, np.ndarray):
-        return x if xp is np else xp.asarray(x)
-    if cuda.gpu_enable and isinstance(x, cuda.cupy.ndarray):
+        return x if xp is np else cuda.as_gpu(x, like=like)
+    if cuda.is_gpu_array(x):
         return x if xp is not np else cuda.as_numpy(x)
     return x
 
@@ -236,7 +244,7 @@ class Function:
         modules = {cuda.get_array_module(x) for x in xs if x is not None}
         if len(modules) > 1:
             raise TypeError(
-                "Cannot mix NumPy and CuPy arrays in one operation. "
+                "Cannot mix NumPy and GPU arrays in one operation. "
                 "Move all inputs to the same device first."
             )
 
@@ -754,7 +762,7 @@ class SoftmaxCrossEntropy(Function):
         log_z = xp.log(xp.exp(shifted).sum(axis=self.axis, keepdims=True))
         log_p = shifted - log_z
         t_data = t.ravel()
-        log_p = log_p[xp.arange(N), t_data]
+        log_p = log_p[cuda.arange(N, like=x), t_data]
         return -log_p.sum() / N
 
     def backward(self, gy):
@@ -772,7 +780,7 @@ class SoftmaxCrossEntropy(Function):
         t_data = t.data.ravel()
         # Use the logits' dtype (not the label dtype) to avoid promoting a
         # float32 backward pass to float64 when labels are int64.
-        t_onehot = xp.eye(CLS_NUM, dtype=y_data.dtype)[t_data]
+        t_onehot = cuda.eye(CLS_NUM, dtype=y_data.dtype, like=y_data)[t_data]
         gx = (y_data - t_onehot) * gy_data
         return as_variable(gx)
 
@@ -897,18 +905,11 @@ class GetItemGrad(Function):
         self.in_shape = in_shape
 
     def forward(self, gy):
-        xp = cuda.get_array_module(gy)
-        gx = xp.zeros(self.in_shape, dtype=gy.dtype)
+        gx = cuda.zeros(self.in_shape, dtype=gy.dtype, like=gy)
         if _is_basic_indexing(self.slices):
             gx[self.slices] = gy
-        elif xp is np:
-            np.add.at(gx, self.slices, gy)
         else:
-            # CuPy 14+ implements add.at; older versions use scatter_add.
-            if hasattr(xp.add, "at"):
-                xp.add.at(gx, self.slices, gy)
-            else:
-                xp.scatter_add(gx, self.slices, gy)
+            cuda.scatter_add(gx, self.slices, gy)
         return gx
 
     def backward(self, ggx):
