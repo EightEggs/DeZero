@@ -24,15 +24,26 @@
 ---
 
 <a id="preview"></a>
-## 计算图预览
+## 效果预览
 
-<div align="center">
-  <a href="./graph.png">
-    <img src="./graph.png" alt="由 DeZero 生成的动态计算图" width="460" />
-  </a>
-  <br />
-  <sub><strong>计算图可视化</strong> — 通过 <code>dezero.utils.plot_dot_graph</code> 导出为 Graphviz DOT 并渲染</sub>
-</div>
+<table>
+  <tr>
+    <td width="60%" align="center" valign="top">
+      <a href="./spiral.png">
+        <img src="./spiral.png" alt="Spiral 三分类" height="420" />
+      </a>
+      <br />
+      <sub><strong>Spiral 三分类</strong></sub>
+    </td>
+    <td width="40%" align="center" valign="top">
+      <a href="./graph.png">
+        <img src="./graph.png" alt="由 DeZero 生成的动态计算图" height="420" />
+      </a>
+      <br />
+      <sub><strong>计算图可视化</strong></sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -204,6 +215,7 @@ DeZero/
 │   └── test_gpu.py         # GPU 测试
 ├── requirements.txt        # 必需与可选依赖
 ├── graph.png               # 计算图可视化示例
+├── spiral.png              # Spiral 三分类训练效果示例
 └── LICENSE
 ```
 
