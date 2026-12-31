@@ -5,7 +5,7 @@ if "__file__" in globals():
 import numpy as np
 import matplotlib.pyplot as plt
 from dezero.datasets import get_spiral
-from dezero import MLP, SGD, softmax_cross_entropy, Config
+from dezero import MLP, SGD, softmax_cross_entropy, no_grad
 
 np.random.seed(0)
 
@@ -63,7 +63,7 @@ xx, yy = np.meshgrid(
 )
 grid = np.stack([xx.ravel(), yy.ravel()], axis=1)
 
-with Config.no_backprop():
+with no_grad():
     pred_grid = model(grid).data.argmax(axis=1).reshape(xx.shape)
 
 # ----------------- 绘图 -----------------

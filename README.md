@@ -54,7 +54,7 @@
 - **Define-by-run 自动微分** — `Variable`、`Parameter` 与 `Function` 在每次前向计算时动态构建计算图，支持反向传播、梯度累加和 `create_graph` 高阶求导。
 - **CPU / GPU 自适应** — 默认使用 NumPy 与 CPU，无需任何额外配置；安装 CuPy（NVIDIA CUDA / AMD ROCm）或 Intel `dpnp` + `dpctl`（Intel Arc / SYCL GPU）后可按需将模型、变量与数据切换到 GPU。`Variable`、`Layer`、`DataLoader` 均提供 `to_gpu()` / `to_cpu()`，数值运算通过 `cuda.get_array_module` 自动选择 NumPy 或对应 GPU 数组后端。
 - **统一的数据类型管理** — 默认 `float32`；标量常量、权重初始化、交叉熵 one-hot 等都会保持输入数组的 dtype。
-- **紧凑而完整的训练栈** — 内置 `Linear`、`MLP`、`relu`、`sigmoid`、`tanh`、`softmax`、`log_softmax`、`mean_squared_error`、`softmax_cross_entropy`、`max/min/clip`、切片与广播等常用运算。
+- **紧凑而完整的训练栈** — 内置 `Linear`、`MLP`、`relu`、`sigmoid`、`tanh`、`dropout`、`softmax`、`log_softmax`、`mean_squared_error`、`softmax_cross_entropy`、`max/min/clip`、切片与广播等常用运算；通过 `Config.train` 与 `test_mode()` 切换训练/测试模式。
 - **多种优化器** — `SGD`、`MomentumSGD`、`AdaGrad`、`RMSprop`、`AdaDelta`、`Adam`、`AdamW`，支持参数分组之外的 hook 机制（如梯度裁剪、权重衰减）。
 - **数据加载与预处理** — 提供 `MNIST`、`Spiral` 数据集，`DataLoader` 支持打乱、分批以及 GPU 批次，`transforms` 提供 `Flatten`、`Normalize`、`ToFloat`、`ToArray`、`ToPIL` 等。
 - **权重持久化** — 使用 `.npz` 保存/加载全部参数，支持压缩开关、`strict` 严格校验、形状校验和原子写入；默认保存到 `dezero/.tmp`，加载时保持模型当前所在设备。

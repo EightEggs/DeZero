@@ -6,7 +6,7 @@ if "__file__" in globals():
 import numpy as np
 import matplotlib.pyplot as plt
 from dezero.datasets import MNIST, DataLoader
-from dezero import MLP, AdamW, softmax_cross_entropy, Config, accuracy, relu
+from dezero import MLP, AdamW, softmax_cross_entropy, no_grad, accuracy, relu
 
 np.random.seed(0)
 
@@ -53,7 +53,7 @@ for epoch in range(max_epoch):
     train_acc = sum_correct / sum_n
 
     # 测试
-    with Config.no_backprop():
+    with no_grad():
         sum_loss = sum_correct = sum_n = 0
 
         for x_batch, t_batch in test_loader:
@@ -112,7 +112,7 @@ fig.tight_layout()
 
 
 # ----------------- 预测样例 -----------------
-with Config.no_backprop():
+with no_grad():
     x_batch, t_batch = next(iter(test_loader))
     y_pred = model(x_batch).data.argmax(axis=1)
 

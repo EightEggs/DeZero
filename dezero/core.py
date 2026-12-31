@@ -9,16 +9,25 @@ from dezero import cuda, utils
 
 class Config:
     enable_backprop = True
+    train = True
 
-    @staticmethod
-    @contextmanager
-    def no_backprop():
-        old = Config.enable_backprop
-        Config.enable_backprop = False
-        try:
-            yield
-        finally:
-            Config.enable_backprop = old
+
+@contextmanager
+def using_config(name, value):
+    old_value = getattr(Config, name)
+    setattr(Config, name, value)
+    try:
+        yield
+    finally:
+        setattr(Config, name, old_value)
+
+
+def no_grad():
+    return using_config("enable_backprop", False)
+
+
+def test_mode():
+    return using_config("train", False)
 
 
 class Variable:
@@ -113,7 +122,7 @@ class Variable:
 
     def backward(self, retain_grad=False, create_graph=False):
         if not Config.enable_backprop:
-            raise RuntimeError("backprop is disabled by `Config.no_backprop()`.")
+            raise RuntimeError("backprop is disabled by `no_grad()`.")
 
         if self.data is None:
             raise RuntimeError("cannot backward: `self.data` is None.")
@@ -144,7 +153,7 @@ class Variable:
             f = heapq.heappop(funcs)[1]
             gys = [output().grad for output in f.outputs]
 
-            with Config.no_backprop() if not create_graph else nullcontext():
+            with no_grad() if not create_graph else nullcontext():
                 gxs = f.backward(*gys)
                 if not isinstance(gxs, tuple):
                     gxs = (gxs,)
@@ -678,6 +687,42 @@ class ReLU(Function):
 
 def relu(x):
     return ReLU()(x)
+
+
+def _validate_dropout_ratio(dropout_ratio):
+    if not 0.0 <= dropout_ratio < 1.0:
+        raise ValueError(
+            f"dropout_ratio must be in [0, 1), got {dropout_ratio!r}."
+        )
+
+
+class Dropout(Function):
+    """Inverted dropout: scales kept values by 1 / (1 - dropout_ratio)."""
+
+    def __init__(self, dropout_ratio=0.5):
+        super().__init__()
+        _validate_dropout_ratio(dropout_ratio)
+        self.dropout_ratio = dropout_ratio
+        self.mask = None
+
+    def forward(self, x):
+        mask = cuda.rand(*x.shape, like=x) > self.dropout_ratio
+        self.mask = mask
+        scale = 1.0 / (1.0 - self.dropout_ratio)
+        y = x * mask
+        return (y * scale).astype(x.dtype)
+
+    def backward(self, gy):
+        scale = 1.0 / (1.0 - self.dropout_ratio)
+        return gy * self.mask * scale
+
+
+def dropout(x, dropout_ratio=0.5):
+    _validate_dropout_ratio(dropout_ratio)
+    x = as_variable(x)
+    if not Config.train:
+        return x
+    return Dropout(dropout_ratio)(x)
 
 
 class MeanSquaredError(Function):

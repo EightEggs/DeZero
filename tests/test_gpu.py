@@ -9,7 +9,7 @@ from unittest import mock
 import numpy as np
 
 import dezero
-from dezero import Variable, Parameter, cuda, core
+from dezero import Variable, Parameter, cuda, core, dropout, no_grad, test_mode
 from dezero.core import Config
 from dezero.core import max as dz_max, min as dz_min, clip as dz_clip
 from dezero.layers import Linear
@@ -133,6 +133,38 @@ class TestGpuAdaptation(unittest.TestCase):
         lazy(xg)
         self.assertEqual(lazy.W.dtype, cp.float32)
         self.assertEqual(lazy.b.dtype, cp.float32)
+
+    def test_dropout_gpu_and_test_mode(self):
+        ratio = 0.25
+        scale = 1.0 / (1.0 - ratio)
+        x = Variable(cp.ones((2000,), dtype=cp.float32))
+        y = dropout(x, ratio)
+        self.assertIsInstance(y.data, cp.ndarray)
+        self.assertEqual(y.data.dtype, cp.float32)
+
+        y_np = to_np(y.data)
+        kept = y_np > 0
+        np.testing.assert_allclose(y_np[kept], scale, rtol=1e-5, atol=1e-6)
+        np.testing.assert_array_equal(y_np[~kept], 0.0)
+        drop_rate = float(np.mean(~kept))
+        self.assertGreater(drop_rate, 0.15)
+        self.assertLess(drop_rate, 0.35)
+
+        y.sum().backward()
+        self.assertIsInstance(x.grad.data, cp.ndarray)
+        self.assertEqual(x.grad.data.dtype, cp.float32)
+        np.testing.assert_allclose(to_np(x.grad.data), y_np)
+
+        with test_mode():
+            y_test = dropout(x, ratio)
+            self.assertIs(y_test, x)
+            np.testing.assert_allclose(to_np(y_test.data), 1.0)
+
+            raw = cp.ones((3,), dtype=cp.float32)
+            y_raw = dropout(raw, ratio)
+            self.assertIsInstance(y_raw.data, cp.ndarray)
+            self.assertEqual(y_raw.data.dtype, cp.float32)
+            np.testing.assert_allclose(to_np(y_raw.data), 1.0)
 
     def test_binary_broadcast_matmul_linear(self):
         a = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
@@ -447,10 +479,10 @@ class TestGpuAdaptation(unittest.TestCase):
         t = cp.asarray([0, 2])
         self.assert_close("accuracy", dezero.accuracy(y, t), np.array(1.0))
 
-    def test_no_backprop_restores_previous_value(self):
+    def test_no_grad_restores_previous_value(self):
         Config.enable_backprop = False
         try:
-            with Config.no_backprop():
+            with no_grad():
                 self.assertFalse(Config.enable_backprop)
             self.assertFalse(Config.enable_backprop)
         finally:

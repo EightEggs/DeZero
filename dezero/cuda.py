@@ -284,6 +284,16 @@ def randn(*shape, like=None):
     return xp.random.randn(*shape)
 
 
+def rand(*shape, like=None):
+    """Create uniform samples in [0, 1) matching the module/queue of ``like``."""
+    xp = get_array_module(like)
+    if xp is np:
+        return np.random.rand(*shape)
+    if backend == "dpnp":
+        return _dpnp.random.rand(*shape, **_dpnp_placement_kwargs(like))
+    return xp.random.rand(*shape)
+
+
 def _slices_to_numpy(slices):
     if isinstance(slices, tuple):
         return tuple(_slices_to_numpy(s) for s in slices)

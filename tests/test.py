@@ -15,6 +15,7 @@ import numpy as np
 
 import dezero
 from dezero import Config, Parameter, Variable, cuda, utils
+from dezero import dropout, no_grad, test_mode, using_config
 from dezero import core
 from dezero.core import clip as dz_clip
 from dezero.core import max as dz_max
@@ -113,9 +114,9 @@ class TestVariable(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             Variable(None).backward()
 
-    def test_no_backprop_context_restores_previous_value(self):
+    def test_no_grad_context_restores_previous_value(self):
         self.assertTrue(Config.enable_backprop)
-        with Config.no_backprop():
+        with no_grad():
             self.assertFalse(Config.enable_backprop)
             with self.assertRaises(RuntimeError):
                 Variable(np.array(1.0)).backward()
@@ -124,7 +125,7 @@ class TestVariable(unittest.TestCase):
         old = Config.enable_backprop
         Config.enable_backprop = False
         try:
-            with Config.no_backprop():
+            with no_grad():
                 self.assertFalse(Config.enable_backprop)
             self.assertFalse(Config.enable_backprop)
         finally:
@@ -607,6 +608,74 @@ class TestUtils(unittest.TestCase):
             utils.plot_dot_graph(y, filename=out)
             self.assertTrue(os.path.isfile(out))
             self.assertGreater(os.path.getsize(out), 0)
+
+
+class TestDropoutAndTrainMode(unittest.TestCase):
+    def test_using_config_and_test_mode_restore(self):
+        self.assertTrue(Config.train)
+        with test_mode():
+            self.assertFalse(Config.train)
+            with test_mode():
+                self.assertFalse(Config.train)
+            self.assertFalse(Config.train)
+        self.assertTrue(Config.train)
+
+        with using_config("train", False):
+            self.assertFalse(Config.train)
+        self.assertTrue(Config.train)
+
+        old = Config.train
+        Config.train = False
+        try:
+            with using_config("train", True):
+                self.assertTrue(Config.train)
+            self.assertFalse(Config.train)
+        finally:
+            Config.train = old
+
+    def test_no_grad_disables_backprop_and_restores(self):
+        x = Variable(np.array(2.0))
+        with no_grad():
+            self.assertFalse(Config.enable_backprop)
+            y = x * 3.0
+            with self.assertRaises(RuntimeError):
+                y.backward()
+        self.assertTrue(Config.enable_backprop)
+
+    def test_dropout_forward_and_backward(self):
+        ratio = 0.25
+        scale = 1.0 / (1.0 - ratio)
+        np.random.seed(123)
+        x = Variable(np.ones(10000, dtype=np.float32))
+        y = dropout(x, ratio)
+        np.random.seed(123)
+        expected_mask = np.random.rand(10000) > ratio
+        expected = expected_mask.astype(np.float32) * scale
+
+        self.assertEqual(y.dtype, np.float32)
+        np.testing.assert_allclose(y.data, expected)
+        y.sum().backward()
+        self.assertEqual(x.grad.data.dtype, np.float32)
+        np.testing.assert_allclose(x.grad.data, expected)
+
+    def test_dropout_test_mode_is_identity(self):
+        x = Variable(np.ones((4, 3), dtype=np.float32))
+        with test_mode():
+            y = dropout(x, 0.5)
+            self.assertIs(y, x)
+            np.testing.assert_array_equal(y.data, x.data)
+
+            raw = np.ones(5, dtype=np.float32)
+            y_raw = dropout(raw, 0.5)
+            self.assertIsInstance(y_raw, Variable)
+            self.assertIsNone(y_raw.creator)
+            np.testing.assert_array_equal(y_raw.data, raw)
+
+    def test_dropout_invalid_ratio(self):
+        x = np.ones(3, dtype=np.float32)
+        for ratio in (-0.1, 1.0, 1.5):
+            with self.assertRaises(ValueError):
+                dropout(x, ratio)
 
 
 class TestCudaCpuHelpers(unittest.TestCase):

@@ -6,7 +6,7 @@ if "__file__" in globals():
 import numpy as np
 import matplotlib.pyplot as plt
 from dezero.datasets import Spiral, DataLoader
-from dezero import MLP, Adam, softmax_cross_entropy, Config, accuracy, relu
+from dezero import MLP, Adam, softmax_cross_entropy, no_grad, accuracy, relu
 
 np.random.seed(0)
 
@@ -60,7 +60,7 @@ for epoch in range(max_epoch):
     avg_loss = sum_loss / sum_n
     train_acc = sum_correct / sum_n
 
-    with Config.no_backprop():
+    with no_grad():
         test_loss_sum = 0.0
         test_correct = 0
         test_n = 0
@@ -89,7 +89,7 @@ for epoch in range(max_epoch):
         )
 
 # ----------------- 最终评估 -----------------
-with Config.no_backprop():
+with no_grad():
     final_train_acc = float(accuracy(model(x_train), t_train))
     final_test_acc = float(accuracy(model(x_test), t_test))
     final_train_loss = float(
@@ -113,7 +113,7 @@ xx, yy = np.meshgrid(
 )
 grid = np.stack([xx.ravel(), yy.ravel()], axis=1)
 
-with Config.no_backprop():
+with no_grad():
     pred_grid = model(grid).data.argmax(axis=1).reshape(xx.shape)
 
 # ----------------- 绘图 -----------------
